@@ -13,8 +13,8 @@ pyfin --bam sample.bam --genome genome.fa --signal sample.blow5 \
       --gtf annotation.gtf --output-dir pyfin_out/
 ```
 
-RNA004 needs krill 0.1.6 or later (see "Poly(A) estimation" below). That is
-the version the images and the install instructions pin; an older
+RNA004 needs krill 0.1.6 or later (see "Poly(A) estimation" below). The
+images and the install instructions pin 0.1.7; an older
 installation is upgraded with:
 
 ```bash
@@ -65,12 +65,14 @@ RNA002.
   estimate for thirty-nine (thirty-six passing its own quality flag), where
   0.1.5 returned none. Whether those lengths are accurate was not checked
   here.
-- **krill 0.1.6 against 0.1.5 on RNA002.** The two versions give the same
-  assembly on two whole-genome benchmark runs (one H9 library, with the full
-  annotation and with none) and the same `assembly.gtf` and `scores.tsv` on
-  three loci of another run. The benchmark was run with 0.1.5 and the other
-  benchmark runs have not been repeated; the Docker images, CI and the
-  install instructions use 0.1.6.
+- **krill 0.1.6 and 0.1.7 against 0.1.5 on RNA002.** Each gives the same
+  assembly as 0.1.5 on two whole-genome benchmark runs (one H9 library, with
+  the full annotation and with none) and the same `assembly.gtf` and
+  `scores.tsv` on three loci of another run. 0.1.7 and 0.1.6 return identical
+  values in every output field on 91 RNA002 and 150 RNA004 reads, in eight
+  configurations each, and the same assembly on the RNA004 run below. The
+  benchmark was run with 0.1.5 and its other runs have not been repeated; the
+  Docker images, CI and the install instructions use 0.1.7.
 - **One end-to-end run on real RNA004 data.** 3,939 reads of a HeLa native
   RNA004 library (4,013 sequenced), aligned to GRCh38, with GENCODE v44 and
   `--pore auto`. The run completes in about five minutes on four workers
@@ -98,13 +100,13 @@ RNA002.
   score is computed from events inside a window of +/- 8 genomic bp around
   each splice boundary on which the candidates differ. krill reports every
   event at the centre base of its k-mer, for either model, so the window
-  arithmetic does not depend on the k-mer length. One 5-mer assumption does
-  remain in the code: an event the backend could not model is recognised by
-  the model k-mer `NNNNN`. According to the backend's source such events come
-  only from its HMM re-decoding, which the default junction scoring does not
+  arithmetic does not depend on the k-mer length. An event the backend could
+  not model carries an all-N model k-mer, five Ns on RNA002 and nine on
+  RNA004; PyFIN recognises it at either length. Such events come only from
+  the backend's HMM re-decoding, which the default junction scoring does not
   request; the match-fraction tie-break (`fin/scoring/krill_tiebreak.py`),
   which is off by default and has no command-line option, does request it and
-  has not been examined for RNA004.
+  has not been examined on RNA004 data.
 
 ## What has not been established
 

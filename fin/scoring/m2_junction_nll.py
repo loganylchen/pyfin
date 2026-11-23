@@ -30,6 +30,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from fin.candidates.dataclasses import TranscriptCandidate
+from fin.scoring.krill_aligner import is_gpu_runtime_failure, unmodelled_kmer
 from fin.scoring.mappy_preset import get_m1_preset
 from fin.scoring.mappy_score import score_hit
 
@@ -1405,13 +1406,13 @@ def _zrecords(res: dict) -> Tuple[np.ndarray, np.ndarray]:
 
     kmap: Dict[str, Tuple[float, float]] = {}
     for i in range(n):
-        if mk[i] != "NNNNN" and msd[i] > 0:
+        if not unmodelled_kmer(mk[i]) and msd[i] > 0:
             kmap.setdefault(rk[i], (mm[i], msd[i]))
 
     z = np.full(n, np.nan)
     sd = np.full(n, np.nan)
     for i in range(n):
-        if mk[i] != "NNNNN" and msd[i] > 0:
+        if not unmodelled_kmer(mk[i]) and msd[i] > 0:
             m, s = mm[i], msd[i]
         elif rk[i] in kmap:
             m, s = kmap[rk[i]]
@@ -1503,6 +1504,11 @@ def read_cand_mean_nll(
             start=best_hit.r_st,
         )
     except Exception as e:  # noqa: BLE001 - krill raises broad errors
+        if is_gpu_runtime_failure(e):
+            # not this read's failure: the aligner is unusable from here on,
+            # and the caller has to replace it rather than see every later
+            # read come back empty
+            raise
         logger.debug("align_read_variants failed for %s/%s: %s", read_id, cand.candidate_id, e)
         return float("nan"), 0
 

@@ -77,13 +77,14 @@ class KrillFusionBackend:
         self.signal_path = str(signal_path)
         self.settings = settings
         self.aligner = None
+        self._session = None
         self._read_id = None
         self._records = {}
 
     def __call__(self, read_id, query, candidates):
         import krill
         import mappy
-        from fin.scoring.krill_aligner import make_krill_aligner, krill_thread_count
+        from fin.scoring.krill_aligner import KrillSession, krill_thread_count
         from fin.scoring.mappy_score import score_hit
 
         if self._read_id != read_id:
@@ -92,10 +93,12 @@ class KrillFusionBackend:
             return [dict(self._records[candidate.sequence], variant_label=candidate.candidate_id)
                     for candidate in candidates]
         if self.aligner is None:
-            self.aligner, self.gpu = make_krill_aligner(
+            # the session repeats a call on the CPU when the GPU fails under it
+            self._session = KrillSession(
                 krill, self.settings.pore, self.settings.use_gpu,
                 hmm_confidence=False, num_thread=krill_thread_count(),
             )
+            self.aligner, self.gpu = self._session.aligner, self._session.use_gpu
         if self.aligner is None:
             raise RuntimeError("krill aligner unavailable")
         variants, starts = {}, {}
@@ -120,10 +123,11 @@ class KrillFusionBackend:
             start, end = offsets.pop()
             variants[candidate.candidate_id] = candidate.sequence[start:end]
             starts[candidate.candidate_id] = start
-        output = krill.align_reads_variants(
-            self.signal_path, {read_id: variants}, pore=self.settings.pore, use_gpu=self.gpu,
-            num_thread=krill_thread_count(), aligner=self.aligner, start={read_id: starts},
+        output = self._session.align_reads_variants(
+            self.signal_path, {read_id: variants},
+            num_thread=krill_thread_count(), start={read_id: starts},
         )
+        self.aligner, self.gpu = self._session.aligner, self._session.use_gpu
         records = output.get(read_id, ())
         by_label = {record.get("variant_label"): record for record in records}
         if len(by_label) == len(records) and set(by_label) == set(variants):

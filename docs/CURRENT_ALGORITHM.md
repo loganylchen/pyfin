@@ -143,8 +143,8 @@ Every read is re-mapped to every candidate cDNA **in the interval**, producing
 a read x candidate alignment-score matrix. Families govern *discovery*; they
 are not the boundary of assignment competition -- the runner hands the whole
 interval candidate set to `Assigner.assign` and the matrix is built over all
-of it (`fin/pipeline/runner.py:2554`, `fin/pipeline/assignment.py:1012`,
-`:1038`). Exact AS ties are what the signal
+of it (`fin/pipeline/runner.py:2554`, `fin/pipeline/assignment.py:1030`,
+`:1056`). Exact AS ties are what the signal
 layer exists to break; a read with a single best candidate is already decided.
 
 ### 4.2 Junction scoring (M2)
@@ -157,7 +157,7 @@ Two windows, easily confused:
 
 The tied pairs of an interval are eventaligned in chunks of whole reads; a
 chunk closes once it holds `m2_batch_pairs` (2000) read-candidate pairs, so it
-can exceed that by less than one read's tie (`fin/pipeline/assignment.py:55`,
+can exceed that by less than one read's tie (`fin/pipeline/assignment.py:53`,
 `:562`). Each chunk is reduced to its scores before the next, which bounds
 memory on an extreme-depth interval. With eventalign on the CPU a read's
 score depends only on that read, so when every call succeeds the chunking
@@ -168,7 +168,7 @@ alone, which leaves its reads without coverage evidence.
 candidate alignment. A sufficient structure-level score margin can select a
 structure **without** verified coverage; verified coverage is additionally
 required for a candidate to contribute a `covered_vote`
-(`fin/pipeline/assignment.py:480`, `:630`, `:1175`).
+(`fin/pipeline/assignment.py:480`, `:630`, `:1193`).
 
 ### 4.3 Endpoint channels
 
@@ -182,7 +182,7 @@ A softmax over the combined costs gives each read a distribution over
 candidates. **This is not an abundance EM** -- abundance comes later.
 
 The no-vote fallback has a specific shape worth stating, because it is easy to
-get backwards (`fin/pipeline/assignment.py:1203`):
+get backwards (`fin/pipeline/assignment.py:1221`):
 
 - **With covered votes:** normalise over *structures*, then divide each
   structure's share among its tied candidates.
@@ -196,11 +196,13 @@ These are different and the distinction matters when reading a run:
 
 | Situation | Behaviour |
 |---|---|
-| krill not installed | the command line **stops at start-up** (`fin/preflight.py:94`); through the Python API, or with `--no-preflight`, the unguarded import **raises** at the first interval that reaches assignment (`fin/pipeline/assignment.py:387`) |
+| krill not installed | the command line **stops at start-up** (`fin/preflight.py:94`); through the Python API, or with `--no-preflight`, the unguarded import **raises** at the first interval that reaches assignment (`fin/pipeline/assignment.py:385`) |
 | krill imports, backend yields no aligner | AS ties preserved, no junction scores (`fin/pipeline/assignment.py:414`) |
 | invalid sequence payload, missing result, too few scored hypotheses | abstain (`fin/pipeline/assignment.py:517`, `:593`, `:650`) |
 | a batch call fails | per-read fallback for the reads of that call only |
-| poly(A) unavailable | its own path (`fin/scoring/polya.py:44`) |
+| the GPU fails during a call (CUDA krill >= 0.1.7) | the call is repeated on a CPU aligner, which is kept for the rest of that work (`fin/scoring/krill_aligner.py:191`); if no CPU aligner can be built, the remaining ties abstain |
+| poly(A) unavailable | its own path (`fin/scoring/polya.py:61`) |
+| a read krill cannot align (other bases, shorter than the k-mer) | no poly(A) call for that read; the others are unaffected (`fin/scoring/polya.py:65`) |
 
 The CLI requiring `--signal` (`fin/cli.py:505`) does not mean every read has
 usable signal evidence, and a signal failure does not generally abort the run.
@@ -224,7 +226,7 @@ support, then the support gate, then containment, then mono
 **Novel junction support** (2 reads): a novel multi-exon candidate is dropped
 if any of its junctions is observed by fewer than two same-strand primary
 CIGAR introns within 2 bp on both boundaries (`fin/pipeline/selection.py:266`,
-`fin/scoring/m2_junction_nll.py:1096`). GTF, fusion and mono candidates are
+`fin/scoring/m2_junction_nll.py:1097`). GTF, fusion and mono candidates are
 exempt. It is evaluated here, after assignment, not with the §3 gates.
 
 **The ordinary support rule.** A multi-exon candidate (GTF or novel) survives
@@ -233,7 +235,7 @@ minimum** within a scored tie. Fusion and mono candidates are exempt. With tie
 acceptance, equal M2 minima support all tied winners.
 
 The gate also **fails open**: when both support-evidence dictionaries are
-empty it drops nothing (`fin/scoring/m2_junction_nll.py:578`), so "survives
+empty it drops nothing (`fin/scoring/m2_junction_nll.py:579`), so "survives
 only if" would be too absolute.
 
 **The shipped default adds a conditional exemption on top of that rule, and
@@ -260,7 +262,7 @@ selection subtracts qualifying annotated candidates from the drop set
    finish near the TES. No per-read indel-cleanliness requirement applies by
    default (`fin/candidates/discovery.py:157`, `:230`).
 4. **The veto is `novel`, not merely `jitter`,** with a 10 bp window
-   (`fin/pipeline/config.py:478`, `fin/scoring/m2_junction_nll.py:521`). An
+   (`fin/pipeline/config.py:478`, `fin/scoring/m2_junction_nll.py:522`). An
    exemption is refused when:
    - an unobserved candidate junction has an observed neighbour within the
      window on **both** boundaries; or
@@ -273,7 +275,7 @@ selection subtracts qualifying annotated candidates from the drop set
    is judged against all annotated candidates in the interval, not only
    survivors (`fin/pipeline/selection.py:374`). Missing junction observations
    or invalid geometry do not establish an exemption
-   (`fin/scoring/m2_junction_nll.py:494`).
+   (`fin/scoring/m2_junction_nll.py:495`).
 6. **An `.ext` sibling inherits its annotation's compatibility depth**, which
    was measured against the original extent (`fin/candidates/discovery.py:719`).
    Extending the TES does not retroactively convert overshooting reads into

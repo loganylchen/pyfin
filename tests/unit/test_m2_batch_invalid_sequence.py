@@ -115,3 +115,58 @@ def test_invalid_candidate_slice_abstains_without_poisoning_batch(monkeypatch):
     assert n_ties == 2
     assert n_refined == 1
     assert coverage == {}
+
+
+class _FixedHit:
+    def __init__(self, end: int):
+        self.end = end
+
+    def map(self, read_sequence: str):
+        return [_Hit(0, self.end if read_sequence.startswith("C") else 50)]
+
+
+def _short_slice_run(monkeypatch, pore: str, slice_len: int):
+    """Read "short" maps to the first ``slice_len`` bases of each candidate; "valid" to 50."""
+    payloads = []
+    fake_krill = types.ModuleType("krill")
+
+    def align_reads_variants(_signal, reads_variants, **_kwargs):
+        payloads.append({rid: dict(v) for rid, v in reads_variants.items()})
+        return {rid: [{"variant_label": label, "status": 0} for label in variants]
+                for rid, variants in reads_variants.items()}
+
+    fake_krill.align_reads_variants = align_reads_variants
+    monkeypatch.setitem(sys.modules, "krill", fake_krill)
+    monkeypatch.setattr(krill_aligner, "make_krill_aligner", lambda *_a, **_k: (object(), False))
+    monkeypatch.setattr(krill_aligner, "krill_thread_count", lambda: 1)
+    monkeypatch.setattr(mappy_score, "score_hit", lambda _hit: 10.0)
+    monkeypatch.setattr(
+        m2, "_mean_nll_in_window",
+        lambda result, _candidate, _windows, reduce="mean": (
+            (1.0 if result["variant_label"] == "a" else 2.0), 5),
+    )
+    config = PipelineConfig(
+        bam_path="/tmp/input.bam", signal_path="/tmp/input.blow5", m2_metric="summed_llr",
+        m2_summed_llr_flank=4, m2_diff_cover_gate=False, use_gpu=False, krill_pore=pore,
+    )
+    out = assignment.tie_nll(
+        config, ["valid", "short"], {"valid": "AAAA", "short": "CCCC"},
+        [_candidate("a", 400, "A" * 300), _candidate("b", 410, "A" * 300)],
+        [_FixedHit(slice_len), _FixedHit(slice_len)],
+        np.array([[10.0, 10.0], [10.0, 10.0]]),
+    )
+    return out, payloads
+
+
+def test_a_slice_shorter_than_the_pores_kmer_abstains_without_poisoning_the_batch(monkeypatch):
+    # krill rejects a whole call for one sequence shorter than its k-mer: 5 on RNA002, 9 on RNA004
+    (nlls, _ties, n_ties, n_refined, _cov), payloads = _short_slice_run(monkeypatch, "rna002", 4)
+    assert [sorted(p) for p in payloads] == [["valid"]] and (n_ties, n_refined) == (2, 1)
+    assert nlls == {0: {0: 1.0, 1: 2.0}}
+
+    (nlls, _ties, _n, n_refined, _cov), payloads = _short_slice_run(monkeypatch, "rna004", 8)
+    assert [sorted(p) for p in payloads] == [["valid"]] and n_refined == 1
+
+    # eight bases are one RNA002 k-mer and more: that read is scored
+    (nlls, _ties, _n, n_refined, _cov), payloads = _short_slice_run(monkeypatch, "rna002", 8)
+    assert [sorted(p) for p in payloads] == [["short", "valid"]] and n_refined == 2

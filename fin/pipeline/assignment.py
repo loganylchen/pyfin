@@ -41,15 +41,13 @@ _M2_EM_FLANK = 2
 # d_tx MISSING-cell pad added to (hi-lo) so an unscored tie cell sits just beyond the
 # worst scored margin (matches the runner's original constant).
 _M2_EM_PAD = 1.0
-_EVENTALIGN_BASES = frozenset("ACGTUacgtu")
 
 
-def _eventalignable_variants(variants: Dict[str, str]) -> bool:
-    """True when every candidate slice is non-empty and krill-compatible."""
-    return bool(variants) and all(
-        seq and all(base in _EVENTALIGN_BASES for base in seq)
-        for seq in variants.values()
-    )
+def _eventalignable_variants(variants: Dict[str, str], kmer_size: int = 5) -> bool:
+    """True when krill will accept every candidate slice (bases, and one k-mer at least)."""
+    from fin.scoring.krill_aligner import eventalignable
+
+    return bool(variants) and all(eventalignable(seq, kmer_size) for seq in variants.values())
 
 
 def _pair_bounded_chunks(cidj_by_read: Dict[str, Dict[str, int]], max_pairs: int):
@@ -387,8 +385,9 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
     import krill
 
     from fin.scoring.krill_aligner import (
+        KrillSession,
+        is_gpu_runtime_failure,
         krill_thread_count,
-        make_krill_aligner,
     )
     from fin.scoring.m2_junction_nll import (
         _mean_nll_in_gset,
@@ -407,11 +406,12 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
     stats: Dict[str, object] = defaultdict(float)
     if getattr(config, "m2_contrast_stats_jsonl", False):
         stats["_records"] = []
-    krill_aligner, eff_gpu = make_krill_aligner(
+    session = KrillSession(
         krill, config.krill_pore, config.use_gpu,
         hmm_confidence=False, num_thread=num_threads,
     )
-    if krill_aligner is None:
+    kmer_size = session.kmer_size
+    if session.aligner is None:
         # No krill signal backend. Gate OFF: preserve the legacy behavior
         # (empty ties -> _quant_m2_em leaves rows MISSING, byte-identical).
         # Gate ON: still expose the AS tie sets (derivable from ``raw`` alone,
@@ -508,7 +508,7 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
         if not per_seqs:
             _record_abstention(stats, rid, tie, cand_list, "no_alignment")
             continue
-        if not _eventalignable_variants(per_seqs):
+        if not _eventalignable_variants(per_seqs, kmer_size):
             # One invalid hypothesis must not poison eventalign for the entire
             # locus. Preserve this read's complete M1 tie and abstain from M2;
             # replacing ambiguous bases or scoring only a subset would turn
@@ -569,10 +569,10 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
             }
             batch_out = None
             try:
-                batch_out = krill.align_reads_variants(
-                    sig_path, chunk_variants, pore=pore,
-                    use_gpu=eff_gpu, num_thread=num_threads,
-                    aligner=krill_aligner,
+                # a GPU fault is repeated on the CPU inside the session, which
+                # then stays there for the rest of the interval
+                batch_out = session.align_reads_variants(
+                    sig_path, chunk_variants, num_thread=num_threads,
                     start={rid: starts[rid] for rid in chunk},
                 )
             except Exception as exc:  # noqa: BLE001 - krill raises broad errors
@@ -664,13 +664,31 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
         seq = read_seqs[rid]
         nlls = {}
         evs = {}
+        if session.aligner is None:
+            # the GPU failed and no CPU aligner could replace it: the rest of
+            # the interval has no signal backend, which is an abstention
+            _record_abstention(stats, rid, ties_by_read.get(i, []), cand_list, "no_backend")
+            continue
         for j in per_cidj.values():
-            nll, n_ev = read_cand_mean_nll(
-                rid, seq, cand_list[j], windows, krill_aligner, aligners[j],
-                sig_path, pore, gset=gset, use_gpu=eff_gpu,
-                num_thread=num_threads,
-                reduce="sum" if metric == "summed_llr" else "mean",
-            )
+            nll, n_ev = float("nan"), 0
+            for attempt in (0, 1):
+                try:
+                    nll, n_ev = read_cand_mean_nll(
+                        rid, seq, cand_list[j], windows, session.aligner, aligners[j],
+                        sig_path, pore, gset=gset, use_gpu=session.use_gpu,
+                        num_thread=num_threads,
+                        reduce="sum" if metric == "summed_llr" else "mean",
+                    )
+                    break
+                except RuntimeError as exc:
+                    if attempt or not is_gpu_runtime_failure(exc):
+                        raise
+                    try:
+                        session.to_cpu(exc)
+                    except RuntimeError:
+                        break
+            if session.aligner is None:
+                break
             if n_ev > 0 and np.isfinite(nll):
                 nlls[j] = float(nll)
                 evs[j] = int(n_ev)

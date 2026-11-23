@@ -3,7 +3,7 @@
 For ambiguous reads (R_best < threshold):
   1. For each tied candidate, run krill align with candidate's mapped region
   2. Compute match score = matched_events / max_events_across_candidates
-     - matched = events with |z| < 2 AND model_kmer != NNNNN
+     - matched = events with |z| < 2 AND a model k-mer that is not all-N
      - FAIL (status!=0) → matched = 0
   3. Redistribute R proportionally by match scores, preserving original row sum
 """
@@ -16,6 +16,7 @@ import mappy
 import numpy as np
 
 from fin.candidates.dataclasses import TranscriptCandidate
+from fin.scoring.krill_aligner import krill_thread_count, unmodelled_kmer
 
 logger = logging.getLogger(__name__)
 
@@ -83,8 +84,7 @@ def _build_m2_krill(
         return dist
 
     # Try batch API first (align_reads_variants, plural), fall back to per-read
-    import os
-    num_threads = int(os.environ.get("KRILL_THREADS", "0"))
+    num_threads = krill_thread_count()
     aligner, use_gpu = make_krill_aligner(
         krill, pore, use_gpu, hmm_confidence=True, num_thread=num_threads
     )
@@ -142,7 +142,7 @@ def _build_m2_krill(
             else:
                 z = res["standardized_level"]
                 mk = res.get("model_kmer", [])
-                nnnnn = np.array([k == "NNNNN" for k in mk])
+                nnnnn = np.array([unmodelled_kmer(k) for k in mk])
                 matched = int(np.sum((np.abs(z) < 2.0) & ~nnnnn))
                 cand_matched[label] = matched
                 cand_events[label] = n
@@ -279,7 +279,7 @@ def krill_tiebreak(
             else:
                 z = res["standardized_level"]
                 model_kmers = res.get("model_kmer", [])
-                nnnnn_mask = np.array([k == "NNNNN" for k in model_kmers])
+                nnnnn_mask = np.array([unmodelled_kmer(k) for k in model_kmers])
                 good_z = np.abs(z) < 2.0
                 matched = int(np.sum(good_z & ~nnnnn_mask))
                 cand_matched[label] = matched

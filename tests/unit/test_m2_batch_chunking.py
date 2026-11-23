@@ -115,15 +115,18 @@ class _Backend:
     """A fake krill that checks every payload against the oracle."""
 
     def __init__(self, *, fail_call=None, none_call=None, drop_read=None, shuffle=False,
-                 batch_api=True):
-        self.calls, self.starts, self.singular = [], [], []
-        self.fail_call, self.none_call = fail_call, none_call
+                 batch_api=True, gpu_fail_call=None):
+        self.calls, self.starts, self.singular, self.aligners = [], [], [], []
+        self.fail_call, self.none_call, self.gpu_fail_call = fail_call, none_call, gpu_fail_call
         self.drop_read, self.shuffle = drop_read, shuffle
         self.module = types.ModuleType("krill")
         if batch_api:
             self.module.align_reads_variants = self.align_reads_variants
 
-    def align_reads_variants(self, _signal, reads_variants, *, start, **_kwargs):
+    def align_reads_variants(self, _signal, reads_variants, *, start, pore, use_gpu, aligner,
+                             num_thread):
+        # exactly the keywords tie_nll sends; krill's helper takes all of them
+        _kwargs = dict(aligner=aligner, use_gpu=use_gpu)
         index = len(self.calls)
         self.calls.append({rid: dict(v) for rid, v in reads_variants.items()})
         self.starts.append({rid: dict(v) for rid, v in start.items()})
@@ -132,6 +135,9 @@ class _Backend:
             assert list(variants.items()) == list(exp_variants[rid].items())
             assert list(start[rid].items()) == list(exp_starts[rid].items())
         assert list(start) == list(reads_variants)
+        self.aligners.append((_kwargs.get("aligner"), _kwargs.get("use_gpu")))
+        if index == self.gpu_fail_call:
+            raise RuntimeError("GPU runtime failure during align(); no results")
         if index == self.fail_call:
             raise RuntimeError("simulated krill failure")
         if index == self.none_call:
@@ -339,6 +345,95 @@ def test_a_failed_chunk_falls_back_per_read_without_touching_the_others(monkeypa
             assert nlls[k] == {LABELS.index(c): 1000.0 + ord(c) for c in _tie(k)}
         else:
             assert nlls[k] == whole[0][k]
+
+
+def _gpu_then_cpu(monkeypatch):
+    """The aligner factory as on a GPU host: the first build is on the GPU, a rebuild is asked for the CPU."""
+    built = []
+
+    def make(_krill, _pore, use_gpu, **kwargs):
+        built.append((bool(use_gpu), kwargs))
+        return ("gpu" if use_gpu else "cpu"), bool(use_gpu)
+
+    monkeypatch.setattr(krill_aligner, "make_krill_aligner", make)
+    return built
+
+
+def test_a_gpu_failure_repeats_the_chunk_on_the_cpu_and_loses_nothing(monkeypatch):
+    whole, _ = _tie_nll(monkeypatch, WHOLE)
+    backend = _Backend(gpu_fail_call=1)
+    _install(monkeypatch, backend)
+    built = _gpu_then_cpu(monkeypatch)
+    config = _config(5, False)
+    config.use_gpu = True
+    out = assignment.tie_nll(
+        config, _read_ids(), {rid: _read_seq(k) for k, rid in enumerate(_read_ids())},
+        [_candidate(c) for c in LABELS], [_Aligner(seq=SEQS[c]) for c in LABELS],
+        np.array([[10.0 if c in _tie(k) else 5.0 for c in LABELS] for k in range(N_READS)]),
+    )
+    assert out == whole                                  # same scores, ties, refinements, coverage
+    assert backend.singular == []                        # no read was pushed to one-by-one scoring
+    assert backend.calls[2] == backend.calls[1]          # the failed chunk, again
+    # GPU until it failed; the repeat and every later chunk on the rebuilt CPU aligner
+    assert backend.aligners[:3] == [("gpu", True), ("gpu", True), ("cpu", False)]
+    assert set(backend.aligners[3:]) == {("cpu", False)} and len(backend.aligners) > 3
+    assert [gpu for gpu, _ in built] == [True, False] and built[0][1] == built[1][1]
+
+
+def test_a_gpu_failure_in_one_by_one_scoring_is_repeated_on_the_cpu(monkeypatch):
+    backend = _Backend(batch_api=False)
+    _install(monkeypatch, backend)
+    reference = _tie_nll(monkeypatch, WHOLE, batch_api=False)[0]
+    backend = _Backend(batch_api=False)
+    _install(monkeypatch, backend)
+    built = _gpu_then_cpu(monkeypatch)
+    seen = []
+
+    def read_cand(rid, seq, cand, windows, aligner, *a, use_gpu=None, **k):
+        seen.append((aligner, use_gpu))
+        if len(seen) == 3:
+            assert (aligner, use_gpu) == ("gpu", True)
+            raise RuntimeError("GPU runtime failure during align(); no results")
+        return backend.read_cand_mean_nll(rid, seq, cand, windows)
+
+    monkeypatch.setattr(m2, "read_cand_mean_nll", read_cand)
+    config = _config(5, False)
+    config.use_gpu = True
+    out = assignment.tie_nll(
+        config, _read_ids(), {rid: _read_seq(k) for k, rid in enumerate(_read_ids())},
+        [_candidate(c) for c in LABELS], [_Aligner(seq=SEQS[c]) for c in LABELS],
+        np.array([[10.0 if c in _tie(k) else 5.0 for c in LABELS] for k in range(N_READS)]),
+    )
+    assert out == reference
+    assert seen[:3] == [("gpu", True)] * 3 and set(seen[3:]) == {("cpu", False)}
+    assert len(backend.singular) == len(seen) - 1        # the failed pair was scored once, on the CPU
+    assert [gpu for gpu, _ in built] == [True, False]
+
+
+def test_a_gpu_failure_with_no_cpu_aligner_abstains_and_touches_krill_no_more(monkeypatch):
+    whole, _ = _tie_nll(monkeypatch, WHOLE)
+    backend = _Backend(gpu_fail_call=1)
+    _install(monkeypatch, backend)
+    built = []
+
+    def make(_krill, _pore, use_gpu, **kwargs):
+        built.append(bool(use_gpu))
+        return ("gpu", True) if use_gpu else (None, False)       # the CPU aligner cannot be built
+
+    monkeypatch.setattr(krill_aligner, "make_krill_aligner", make)
+    config = _config(5, False)
+    config.use_gpu = True
+    nlls, ties, n_ties, n_refined, _cover = assignment.tie_nll(
+        config, _read_ids(), {rid: _read_seq(k) for k, rid in enumerate(_read_ids())},
+        [_candidate(c) for c in LABELS], [_Aligner(seq=SEQS[c]) for c in LABELS],
+        np.array([[10.0 if c in _tie(k) else 5.0 for c in LABELS] for k in range(N_READS)]),
+    )
+    first = [int(rid[1:]) for rid in backend.calls[0]]
+    assert sorted(nlls) == sorted(first)                         # only the chunk scored before the fault
+    assert all(nlls[k] == whole[0][k] for k in first)
+    assert (ties, n_ties) == (whole[1], whole[2])                # every tie is kept, as an abstention
+    assert len(backend.calls) == 2 and backend.singular == []    # the dead aligner is never called again
+    assert built == [True, False]
 
 
 def test_a_failed_chunk_keeps_coverage_elsewhere_and_never_seeds_the_prior(monkeypatch):

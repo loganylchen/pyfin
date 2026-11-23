@@ -235,27 +235,53 @@ def test_apply_filter_noop_when_krill_empty(monkeypatch):
 # --------------------------------------------------------------------------
 # compute_polya graceful degradation (fake krill injected into sys.modules)
 # --------------------------------------------------------------------------
+READ = "ACGUACGUACGU"      # long enough for either pore's k-mer
+
+
 def _fake_krill(*, init_raises_gpu=False, init_raises_all=False, align_raises=False,
-                fail_on_call=None, results=None):
+                fail_on_call=None, results=None, gpu=False, gpu_dies_on_call=None, kmer_center=2):
     """Build a fake ``krill`` module with controllable failure modes.
 
     ``fail_on_call`` (0-indexed) raises only on that align call, letting earlier
     batches succeed first (to exercise the partial-failure path).
+    ``gpu_dies_on_call``: the GPU aligner fails at that call as krill >= 0.1.7
+    does -- a RuntimeError, and that aligner refuses every later call.
+    Like krill, a call is rejected whole when one sequence cannot be aligned.
     """
     mod = types.ModuleType("krill")
     state = {"calls": 0}
+    mod.state = state
+    mod.batches = []
+    mod.built_with_cuda = gpu
+    mod.gpu_device_count = lambda: 1 if gpu else -1
+
+    mod.init_attempts = []
 
     class _Aligner:
         def __init__(self, *, pore, use_gpu, hmm_confidence, polya):
+            mod.init_attempts.append(use_gpu)
             if init_raises_all or (init_raises_gpu and use_gpu):
                 raise RuntimeError("no GPU")
             self.use_gpu = use_gpu
+            self.kmer_center = kmer_center
+            self.dead = False
 
-    def _align(signal_path, reads_variants, aligner=None, use_gpu=False):
+    def _align(signal_path, reads_variants, *, pore, aligner, use_gpu):
         call = state["calls"]
         state["calls"] += 1
+        assert use_gpu == aligner.use_gpu
+        if aligner.dead:
+            raise RuntimeError("GPU runtime failure during an earlier align(); create a new Aligner")
+        if aligner.use_gpu and call == gpu_dies_on_call:
+            aligner.dead = True
+            raise RuntimeError("GPU runtime failure during align(); no results")
         if align_raises or call == fail_on_call:
             raise RuntimeError("bad signal")
+        for n, variants in enumerate(reads_variants.values()):
+            for seq in variants.values():
+                if len(seq) < 2 * kmer_center + 1 or set(seq) - set("ACGTUacgtu"):
+                    raise ValueError(f"read {n}: sequence krill cannot align")
+        mod.batches.append((list(reads_variants), aligner.use_gpu))
         # Echo a PASS result for each requested read by default.
         if results is not None:
             return results
@@ -272,20 +298,21 @@ def test_compute_polya_import_failure_returns_empty(monkeypatch):
 
     # sys.modules[name] = None makes `import name` raise ImportError.
     monkeypatch.setitem(sys.modules, "krill", None)
-    assert compute_polya({"r": "ACGT"}, "x.blow5") == {}
+    assert compute_polya({"r": READ}, "x.blow5") == {}
 
 
 def test_compute_polya_gpu_init_falls_back_to_cpu(monkeypatch):
     from fin.scoring.polya import compute_polya
 
     fake = _fake_krill(
-        init_raises_gpu=True,
+        init_raises_gpu=True, gpu=True,
         results={"r": [{"polya_length": 30.0, "polya_qc": "PASS"}]},
     )
     monkeypatch.setitem(sys.modules, "krill", fake)
     # use_gpu=True must retry on CPU and still score the read.
-    out = compute_polya({"r": "ACGT"}, "x.blow5", use_gpu=True)
+    out = compute_polya({"r": READ}, "x.blow5", use_gpu=True)
     assert out == {"r": (30.0, "PASS")}
+    assert fake.init_attempts == [True, False]          # the GPU build was tried, then the CPU
 
 
 def test_compute_polya_first_batch_error_returns_empty(monkeypatch):
@@ -294,7 +321,7 @@ def test_compute_polya_first_batch_error_returns_empty(monkeypatch):
     fake = _fake_krill(align_raises=True)
     monkeypatch.setitem(sys.modules, "krill", fake)
     # align_reads_variants raises -> filter disabled (empty map, no exception).
-    assert compute_polya({"r": "ACGT"}, "x.blow5") == {}
+    assert compute_polya({"r": READ}, "x.blow5") == {}
 
 
 def test_compute_polya_partial_batch_failure_disables_filter(monkeypatch):
@@ -305,7 +332,7 @@ def test_compute_polya_partial_batch_failure_disables_filter(monkeypatch):
     # while the failed read's candidates are silently dropped). Expect {}.
     fake = _fake_krill(fail_on_call=1)
     monkeypatch.setitem(sys.modules, "krill", fake)
-    out = compute_polya({"r1": "ACGT", "r2": "ACGT"}, "x.blow5", batch=1)
+    out = compute_polya({"r1": READ, "r2": READ}, "x.blow5", batch=1)
     assert out == {}
 
 
@@ -314,7 +341,7 @@ def test_compute_polya_cpu_init_failure_returns_empty(monkeypatch):
 
     fake = _fake_krill(init_raises_all=True)
     monkeypatch.setitem(sys.modules, "krill", fake)
-    assert compute_polya({"r": "ACGT"}, "x.blow5", use_gpu=False) == {}
+    assert compute_polya({"r": READ}, "x.blow5", use_gpu=False) == {}
 
 
 # --------------------------------------------------------------------------
@@ -328,3 +355,41 @@ def test_config_default_on_at_one():
     assert cfg.polya5p_window_bp == 25
     assert cfg.min_polya_length == 10.0
     assert cfg.polya5p_exempt_gtf is True
+
+
+def test_one_unalignable_read_does_not_cost_the_others_their_calls(monkeypatch, caplog):
+    from fin.scoring.polya import compute_polya
+
+    fake = _fake_krill()
+    monkeypatch.setitem(sys.modules, "krill", fake)
+    reads = {"good1": READ, "has_n": READ[:5] + "N" + READ[6:], "short": "ACG", "good2": READ}
+    with caplog.at_level("WARNING", logger="fin.scoring.polya"):
+        out = compute_polya(reads, "x.blow5", use_gpu=False, batch=2)
+    # before: the batch holding has_n raised, and the whole sample lost its calls
+    assert out == {"good1": (30.0, "PASS"), "good2": (30.0, "PASS")}
+    assert [rids for rids, _ in fake.batches] == [["good1", "good2"]]
+    assert "2 of 4 reads" in caplog.text and "no poly(A) call" in caplog.text
+
+
+def test_the_minimum_read_length_is_the_pores_kmer(monkeypatch):
+    from fin.scoring.polya import compute_polya
+
+    eight = "ACGUACGU"                       # a 5-mer fits (RNA002), a 9-mer does not (RNA004)
+    monkeypatch.setitem(sys.modules, "krill", _fake_krill(kmer_center=2))
+    assert set(compute_polya({"r": eight}, "x.blow5", pore="rna002", use_gpu=False)) == {"r"}
+    monkeypatch.setitem(sys.modules, "krill", _fake_krill(kmer_center=4))
+    assert compute_polya({"r": eight}, "x.blow5", pore="rna004", use_gpu=False) == {}
+
+
+def test_a_gpu_that_fails_mid_run_has_its_batch_repeated_on_the_cpu(monkeypatch, caplog):
+    from fin.scoring.polya import compute_polya
+
+    fake = _fake_krill(gpu=True, gpu_dies_on_call=1)
+    monkeypatch.setitem(sys.modules, "krill", fake)
+    reads = {f"r{k}": READ for k in range(6)}
+    with caplog.at_level("WARNING"):
+        out = compute_polya(reads, "x.blow5", use_gpu=True, batch=2)
+    assert out == {rid: (30.0, "PASS") for rid in reads}      # nothing lost, nothing disabled
+    # batch 0 on the GPU; batch 1 failed there and was repeated on the CPU; batch 2 stays on the CPU
+    assert fake.batches == [(["r0", "r1"], True), (["r2", "r3"], False), (["r4", "r5"], False)]
+    assert "continuing this work on the CPU" in caplog.text

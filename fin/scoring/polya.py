@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Dict, Optional, Tuple
 
-from fin.scoring.krill_aligner import make_krill_aligner
+from fin.scoring.krill_aligner import KrillSession, eventalignable
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,13 @@ def compute_polya(
     unsupported signal file, or a per-batch krill error never aborts the run —
     it returns whatever was scored (possibly empty), and the caller treats an
     empty map as "filter disabled" (no-op). With ``use_gpu=True`` on a host
-    without a usable GPU, krill is retried once on CPU so the filter still runs.
+    without a usable GPU, krill is retried once on CPU so the filter still runs,
+    and a GPU that fails part-way has its batch repeated on the CPU.
+
+    krill rejects a whole batch for one sequence it cannot take (a base other
+    than A/C/G/T/U, or fewer bases than the pore's k-mer). Such reads are left
+    out before batching and get no call, like a read without signal; one of
+    them must not cost every other read of the sample its poly(A) evidence.
     """
     try:
         import krill
@@ -47,22 +53,28 @@ def compute_polya(
         logger.warning("polyA filter: krill import failed (%s); skipping", exc)
         return {}
 
-    items = [(rid, seq) for rid, seq in read_seqs.items() if seq]
     out: Dict[str, Tuple[Optional[float], Optional[str]]] = {}
-    if not items:
+    n_all = sum(1 for seq in read_seqs.values() if seq)
+    if not n_all:
         return out
 
-    aligner, eff_gpu = _make_polya_aligner(krill, pore, use_gpu)
-    if aligner is None:
+    session = _make_polya_aligner(krill, pore, use_gpu)
+    if session.aligner is None:
         return out
+    kmer_size = session.kmer_size
+    items = [(rid, seq) for rid, seq in read_seqs.items() if seq and eventalignable(seq, kmer_size)]
+    if len(items) < n_all:
+        logger.warning(
+            "polyA: %d of %d reads have a sequence krill cannot align (a base other "
+            "than A/C/G/T/U, or shorter than %d nt); they get no poly(A) call",
+            n_all - len(items), n_all, kmer_size,
+        )
 
     for i in range(0, len(items), batch):
         chunk = items[i : i + batch]
         reads_variants = {rid: {"self": seq} for rid, seq in chunk}
         try:
-            results = krill.align_reads_variants(
-                signal_path, reads_variants, aligner=aligner, use_gpu=eff_gpu
-            )
+            results = session.align_reads_variants(signal_path, reads_variants)
         except Exception as exc:  # bad signal file / per-batch krill error
             # A partial failure is unrecoverable: reads in the failed batch
             # would be indistinguishable from reads with no polyA support, so
@@ -85,15 +97,11 @@ def compute_polya(
     return out
 
 
-def _make_polya_aligner(krill, pore: str, use_gpu: bool):
-    """Build a krill polyA aligner, retrying on CPU if a GPU build fails.
+def _make_polya_aligner(krill, pore: str, use_gpu: bool) -> KrillSession:
+    """A krill session for whole-read poly(A) estimation.
 
-    Returns ``(aligner, effective_gpu)``. ``effective_gpu`` is the device the
-    aligner actually built on, so the matching ``align_reads_variants`` call uses
-    the same device. ``aligner`` is ``None`` (filter no-ops) only when even the
-    CPU aligner cannot be constructed, so a GPU-less host still runs the filter
-    rather than aborting.
+    Its aligner is built on the GPU when one is usable, otherwise (or when the
+    GPU build fails) on the CPU, and is ``None`` (filter no-ops) only when even
+    the CPU aligner cannot be constructed.
     """
-    return make_krill_aligner(
-        krill, pore, use_gpu, hmm_confidence=True, polya=True
-    )
+    return KrillSession(krill, pore, use_gpu, hmm_confidence=True, polya=True)

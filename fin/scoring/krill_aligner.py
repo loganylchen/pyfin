@@ -12,9 +12,50 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+# krill validates a whole call at once: ONE sequence with a base outside this
+# alphabet, or shorter than the pore's k-mer, makes align() raise for every
+# read of the batch. Callers check each sequence with ``eventalignable`` first.
+_NOT_EVENTALIGNABLE = re.compile(r"[^ACGTUacgtu]")
+_KMER_SIZE = {"rna002": 5, "r9": 5, "rna004": 9}
+# How krill (0.1.7 and later) words a CUDA error or GPU allocation failure
+# during align(). Earlier versions exited the process instead.
+GPU_RUNTIME_FAILURE = "GPU runtime failure"
+
+
+def pore_kmer_size(pore: str, aligner=None) -> int:
+    """k-mer length of the pore model: 5 for RNA002, 9 for RNA004.
+
+    Asked of the aligner when it says (``kmer_center``), otherwise taken from
+    the pore name; an unknown name gets the larger size, which only makes the
+    check stricter.
+    """
+    center = getattr(aligner, "kmer_center", None)
+    if isinstance(center, int) and center > 0:
+        return 2 * center + 1
+    return _KMER_SIZE.get(str(pore).lower(), 9)
+
+
+def eventalignable(sequence: str, kmer_size: int) -> bool:
+    """True when krill will accept ``sequence``: A/C/G/T/U only, at least one k-mer."""
+    return len(sequence) >= kmer_size and _NOT_EVENTALIGNABLE.search(sequence) is None
+
+
+def unmodelled_kmer(kmer: str) -> bool:
+    """True for the all-N k-mer krill reports on an event its HMM rejected.
+
+    Its length is the pore's k-mer length (NNNNN on RNA002, nine Ns on
+    RNA004), so it is recognised by content, never by a literal.
+    """
+    return bool(kmer) and not kmer.strip("N")
+
+
+def is_gpu_runtime_failure(exc: BaseException) -> bool:
+    return isinstance(exc, RuntimeError) and GPU_RUNTIME_FAILURE in str(exc)
 
 
 def krill_thread_count() -> int:
@@ -117,3 +158,68 @@ def make_krill_aligner(
                 return None, False
         logger.warning("krill aligner init failed (%s); skipping", exc)
         return None, False
+
+
+class KrillSession:
+    """One krill aligner for a stretch of work, replaced by a CPU one if the GPU fails.
+
+    After a GPU runtime failure krill returns no results for that call and the
+    aligner refuses every later call. Left alone, each remaining batch of the
+    interval would fail in turn and its reads would quietly lose their signal
+    evidence. The session rebuilds the aligner on the CPU with the same
+    options, repeats the failed call there, and stays on the CPU. CPU and GPU
+    eventalign differ slightly on a few percent of reads, so the switch is
+    logged.
+
+    ``aligner`` is ``None`` when no aligner could be built at all, or when the
+    GPU failed and no CPU aligner could replace it; callers check it as they
+    checked ``make_krill_aligner``'s result. A session without an aligner
+    refuses calls: handing ``aligner=None`` to krill would make it build one
+    of its own for every call.
+    """
+
+    def __init__(self, krill, pore: str, use_gpu: bool, **aligner_kwargs):
+        self.krill = krill
+        self.pore = pore
+        self.aligner_kwargs = aligner_kwargs
+        self.aligner, self.use_gpu = make_krill_aligner(krill, pore, use_gpu, **aligner_kwargs)
+
+    @property
+    def kmer_size(self) -> int:
+        return pore_kmer_size(self.pore, self.aligner)
+
+    def to_cpu(self, exc: BaseException) -> None:
+        """Replace the aligner by a CPU one; raise ``exc`` if that is impossible."""
+        logger.warning(
+            "krill GPU failure (%s); continuing this work on the CPU. CPU and GPU "
+            "eventalign differ slightly on a few percent of reads.", exc,
+        )
+        # the GPU aligner is unusable whatever happens next: never keep it
+        self.aligner, self.use_gpu = None, False
+        aligner, _ = make_krill_aligner(self.krill, self.pore, False, **self.aligner_kwargs)
+        if aligner is None:
+            raise exc
+        self.aligner = aligner
+
+    def _call(self, name: str, signal_path, payload, **call_kwargs):
+        if self.aligner is None:
+            raise RuntimeError("krill aligner unavailable")
+
+        def run():
+            return getattr(self.krill, name)(
+                signal_path, *payload, pore=self.pore, use_gpu=self.use_gpu,
+                aligner=self.aligner, **call_kwargs,
+            )
+        try:
+            return run()
+        except RuntimeError as exc:
+            if not is_gpu_runtime_failure(exc):
+                raise
+            self.to_cpu(exc)
+            return run()
+
+    def align_reads_variants(self, signal_path, reads_variants, **call_kwargs):
+        return self._call("align_reads_variants", signal_path, (reads_variants,), **call_kwargs)
+
+    def align_read_variants(self, signal_path, read_id, sequences, **call_kwargs):
+        return self._call("align_read_variants", signal_path, (read_id, sequences), **call_kwargs)

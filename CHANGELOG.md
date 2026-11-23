@@ -30,6 +30,27 @@ checked is under "Verification" below; what it does not cover is said there.
   `m2_batch_pairs` (2000) read-candidate pairs. If a call to the backend fails,
   only the reads of that chunk fall back to one-by-one scoring; before, the
   whole interval did.
+- **One unalignable read no longer costs a sample its poly(A) evidence.** The
+  signal backend rejects a whole batch when one sequence in it has a base
+  other than A/C/G/T/U or is shorter than the pore's k-mer (5 nt on RNA002,
+  9 on RNA004), and a rejected batch switched the poly(A) evidence off for
+  every read of the sample. Such reads are now left out before batching, and
+  counted in a warning; they have no poly(A) call, like a read without
+  signal. (Where the polyA+5' filter is switched on -- it is off in the
+  default profile -- a sample that used to pass it untouched because of one
+  such read is now filtered.) The junction scoring already skipped candidates
+  with other bases; it now also skips those shorter than the k-mer.
+- **After a GPU fault during a run, the work is retried on the CPU** (CUDA
+  build of krill 0.1.7 or later; junction scoring, poly(A) estimation and the
+  fusion signal check). A CPU aligner is built, the affected batch is
+  repeated on it, and the remaining signal work of that interval stays
+  there. Before, every later batch of the interval failed in turn and its
+  reads quietly went without signal evidence. If the recovery fails, the
+  usual handling of a backend failure applies: a junction batch falls back to
+  scoring its reads one by one while an aligner is available and its ties
+  abstain otherwise, and a failed poly(A) batch still switches the poly(A)
+  evidence off for the sample. See `docs/USAGE.md` section 2.4. With the CPU backend of the shipped images this path is never
+  taken.
 - **The `pyfin` command is installed.** Only `fin` was; every document used
   `pyfin`.
 - **`pyslow5 >= 1.0` is required.** Older versions were allowed by the package
@@ -87,10 +108,12 @@ checked is under "Verification" below; what it does not cover is said there.
   PyFIN could not start in a directory it could not write to. PyFIN now logs
   to the console only. Redirect it to keep a log
   (`pyfin ... > run.log 2>&1`).
-- **krill 0.1.6** is the signal backend the images, CI and the install
+- **krill 0.1.7** is the signal backend the images, CI and the install
   instructions pin. The benchmark was produced with 0.1.5. The two
-  whole-genome runs repeated with 0.1.6 gave the same assembly, and the rest
-  were not repeated. 0.1.6 adds the RNA004 poly(A) model.
+  whole-genome runs repeated with 0.1.6 and again with 0.1.7 gave the same
+  assembly, and the rest were not repeated. 0.1.6 adds the RNA004 poly(A)
+  model; 0.1.7 reports a GPU fault instead of ending the process and sizes
+  its automatic thread count from the CPUs the process may use.
 - Python 3.10 or newer, on Linux x86-64: the signal backend ships wheels for
   CPython 3.10 to 3.12 only.
 - The package is pure Python. `setup.py` no longer builds a CUDA extension;
@@ -141,15 +164,21 @@ general rankings.
   compared on these runs. Three of them were run again with chunks forced
   down to 64 pairs: the same.
 - **A clean installation.** In fresh `python:3.10-slim`, `3.11-slim` and
-  `3.12-slim` containers, with krill 0.1.6: the package and its dependencies
+  `3.12-slim` containers, with krill 0.1.7: the package and its dependencies
   install, the test suite passes, the wheel builds, and
   `scripts/smoke_test.sh` passes. The CPU image builds and passes the same
   smoke test; the GPU image was not built for this check.
 - **RNA004**: one small library end to end; see
   [`docs/RNA004_STATUS.md`](docs/RNA004_STATUS.md).
 
+- **A GPU fault, provoked for real** (krill 0.1.7 CUDA build, one RTX 3090:
+  the device reset under a running aligner). The next junction-scoring batch
+  and the next poly(A) batch came back from the CPU, with exactly the values
+  a CPU-only run gives, and later batches stayed on the CPU.
+
 The comparisons with earlier output were made with one set of library
 versions (krill 0.1.5; two of the whole-genome runs were repeated with krill
-0.1.6 and did not change), and in none of them did a batch call to the signal
-backend fail. They therefore do not cover the path in which a failed batch
-call sends its reads to one-by-one scoring, nor a CUDA build of the backend.
+0.1.6 and with 0.1.7 and did not change), and in none of them did a batch
+call to the signal backend fail. They therefore do not cover the path in
+which a failed batch call sends its reads to one-by-one scoring, nor a whole
+run on a CUDA build of the backend.
