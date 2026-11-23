@@ -384,7 +384,11 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
 
     import krill
 
-    from fin.scoring.krill_aligner import KrillSession, krill_thread_count
+    from fin.scoring.krill_aligner import (
+        gpu_memory_share,
+        krill_thread_count,
+        shared_session,
+    )
     from fin.scoring.m2_junction_nll import (
         _mean_nll_in_gset,
         _mean_nll_in_window,
@@ -402,9 +406,12 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
     stats: Dict[str, object] = defaultdict(float)
     if getattr(config, "m2_contrast_stats_jsonl", False):
         stats["_records"] = []
-    session = KrillSession(
+    # one aligner per process, reused by every interval this worker handles
+    session = shared_session(
         krill, config.krill_pore, config.use_gpu,
         hmm_confidence=False, num_thread=num_threads,
+        **gpu_memory_share(
+            krill, int(getattr(config, "gpu_workers", 0) or 0) if config.use_gpu else 0),
     )
     kmer_size = session.kmer_size
     if session.aligner is None:

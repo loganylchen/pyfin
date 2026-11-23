@@ -438,6 +438,45 @@ def test_a_gpu_failure_with_no_cpu_aligner_abstains_and_touches_krill_no_more(mo
     assert built == [True, False]
 
 
+def _two_intervals(monkeypatch, backend, config):
+    """tie_nll twice in one process, as a worker calls it for two intervals."""
+    args = (
+        _read_ids(), {rid: _read_seq(k) for k, rid in enumerate(_read_ids())},
+        [_candidate(c) for c in LABELS], [_Aligner(seq=SEQS[c]) for c in LABELS],
+        np.array([[10.0 if c in _tie(k) else 5.0 for c in LABELS] for k in range(N_READS)]),
+    )
+    return assignment.tie_nll(config, *args), assignment.tie_nll(config, *args)
+
+
+def test_a_worker_builds_one_aligner_for_all_its_intervals(monkeypatch):
+    whole, _ = _tie_nll(monkeypatch, WHOLE)
+    backend = _Backend()
+    _install(monkeypatch, backend)
+    built = _gpu_then_cpu(monkeypatch)
+    first, second = _two_intervals(monkeypatch, backend, _config(5, False))
+    assert first == whole and second == whole
+    assert len(built) == 1                                           # not one per interval
+    assert len({id(aligner) for aligner, _ in backend.aligners}) == 1 and len(backend.aligners) > 2
+
+
+def test_gpu_workers_sharing_a_device_each_ask_for_a_share(monkeypatch):
+    backend = _Backend()
+    _install(monkeypatch, backend)
+    backend.module.built_with_cuda = True
+    backend.module.gpu_device_count = lambda: 1
+    backend.module.Aligner = type("Aligner", (), {"cuda_mem_frac": 0.0})
+    built = _gpu_then_cpu(monkeypatch)
+    for use_gpu, gpu_workers, expected in ((True, 4, {"cuda_mem_frac": 0.225}), (True, 1, {}), (False, 4, {})):
+        from fin.scoring.krill_aligner import release_shared_sessions
+        release_shared_sessions()
+        built.clear()
+        config = _config(WHOLE, False)
+        config.use_gpu, config.gpu_workers = use_gpu, gpu_workers
+        _two_intervals(monkeypatch, backend, config)
+        assert len(built) == 1
+        assert {k: v for k, v in built[0][1].items() if k == "cuda_mem_frac"} == expected
+
+
 def test_a_failed_chunk_keeps_coverage_elsewhere_and_never_seeds_the_prior(monkeypatch):
     whole, _ = _assign(monkeypatch, WHOLE)
     # bound 1 puts every read in its own call; the third call is read 2 alone

@@ -301,3 +301,55 @@ class KrillSession:
     def align_read_variants(self, signal_path, read_id, sequences, **call_kwargs):
         return self.run(lambda aligner, use_gpu: self.krill.align_read_variants(
             signal_path, read_id, sequences, pore=self.pore, use_gpu=use_gpu, aligner=aligner, **call_kwargs))
+
+
+# One session per process and set of aligner options, for work that comes in
+# many small pieces (the junction scoring is called once per interval). A GPU
+# aligner reserves its share of the device memory when it is built, so
+# building one per interval pays that allocation thousands of times; krill's
+# rule is one aligner, reused. Each interval worker is a process and gets its
+# own.
+_shared_sessions: Dict[tuple, KrillSession] = {}
+
+
+def shared_session(krill, pore: str, use_gpu: bool, **aligner_kwargs) -> KrillSession:
+    """This process's session for these aligner options, built at first use.
+
+    A session left without an aligner (nothing could be built) is replaced, so
+    a later call tries again, as building a session per call did.
+    """
+    key = (krill, pore, bool(use_gpu), tuple(sorted(aligner_kwargs.items())))
+    session = _shared_sessions.get(key)
+    if session is None or session.aligner is None:
+        session = _shared_sessions[key] = KrillSession(krill, pore, use_gpu, **aligner_kwargs)
+    return session
+
+
+def release_shared_sessions() -> None:
+    """Drop the shared sessions, and with them the device memory their aligners hold.
+
+    Called when the interval work of a process is over: what follows in the
+    same process (the sample-level poly(A) passes, the fusion analysis) builds
+    its own GPU aligner and needs the memory.
+    """
+    _shared_sessions.clear()
+    gc.collect()
+
+
+def gpu_memory_share(krill, gpu_processes: int) -> Dict[str, float]:
+    """Aligner options with which ``gpu_processes`` processes share one device.
+
+    A GPU aligner takes 0.9 of the device's FREE memory when it is built and
+    keeps it. With several GPU workers the first would leave the second a
+    tenth of the device and the third a hundredth. Each is told to take
+    ``0.9 / gpu_processes`` of what is free instead (krill 0.1.7 and later;
+    older versions have no such option and get none). The shares are not
+    equal -- each is a fraction of what the earlier ones left -- but none
+    starves. Reads that do not fit a worker's share are aligned on the CPU by
+    krill itself.
+    """
+    if gpu_processes <= 1 or not krill_gpu_available(krill):
+        return {}
+    if not hasattr(getattr(krill, "Aligner", None), "cuda_mem_frac"):
+        return {}
+    return {"cuda_mem_frac": round(0.9 / gpu_processes, 4)}

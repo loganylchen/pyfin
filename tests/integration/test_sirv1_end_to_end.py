@@ -220,6 +220,76 @@ def test_the_python_api_leaves_only_results_and_keeps_the_counters(tmp_path):
     assert sorted(p.name for p in out.iterdir() if p.is_dir()) == []     # no shard directory left
 
 
+def test_one_junction_scoring_aligner_serves_every_interval(tmp_path, monkeypatch):
+    import krill
+
+    from fin.pipeline import PipelineConfig, PipelineRunner
+    from fin.scoring import krill_aligner
+
+    built = []
+    real = krill.Aligner
+
+    def counting(*args, **kwargs):
+        built.append(dict(kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(krill, "Aligner", counting)
+    out = tmp_path / "out"
+    config = PipelineConfig.from_profile(
+        "real-drna",
+        bam_path=str(DATA / "reads.bam"), genome_fasta_path=str(DATA / "reference.fa"),
+        signal_path=str(DATA / "reads.blow5"), gtf_path=str(DATA / "annotation.gtf"),
+        work_dir=str(out), output_gtf=str(out / "assembly.gtf"), output_tsv=str(out / "scores.tsv"),
+        use_gpu=False,
+    )
+    config.validate()
+    runner = PipelineRunner(config)
+    runner.setup()
+    try:
+        runner.run()
+        # the interval work is over: the shared aligner has been given back
+        assert krill_aligner._shared_sessions == {}
+    finally:
+        runner.cleanup()
+    assert runner.interval_counters["intervals_assigned"] == 2          # both intervals have ties to score
+    junction = [k for k in built if not k.get("polya")]
+    assert len(junction) == 1, built                                    # it used to be one per interval
+
+
+def test_a_run_that_fails_in_an_interval_does_not_keep_its_aligner(tmp_path, monkeypatch):
+    from fin.pipeline import PipelineConfig, PipelineRunner
+    from fin.scoring import krill_aligner
+
+    out = tmp_path / "out"
+    config = PipelineConfig.from_profile(
+        "real-drna",
+        bam_path=str(DATA / "reads.bam"), genome_fasta_path=str(DATA / "reference.fa"),
+        signal_path=str(DATA / "reads.blow5"), gtf_path=str(DATA / "annotation.gtf"),
+        work_dir=str(out), output_gtf=str(out / "assembly.gtf"), output_tsv=str(out / "scores.tsv"),
+        use_gpu=False,
+    )
+    config.validate()
+    runner = PipelineRunner(config)
+    runner.setup()
+    real, seen = runner.process_interval, []
+
+    def second_interval_fails(interval):
+        if seen:
+            assert krill_aligner._shared_sessions          # the first interval left its aligner in place
+            raise RuntimeError("interval failed")
+        seen.append(interval)
+        return real(interval)
+
+    monkeypatch.setattr(runner, "process_interval", second_interval_fails)
+    try:
+        with pytest.raises(RuntimeError, match="interval failed"):
+            runner.run()
+        # no cleanup() yet: the failed run itself must have given the aligner back
+        assert krill_aligner._shared_sessions == {}
+    finally:
+        runner.cleanup()
+
+
 def test_it_runs_without_an_annotation(tmp_path):
     result = _pyfin(tmp_path / "out", gtf=False)
     assert result.returncode == 0, result.stderr[-3000:]

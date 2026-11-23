@@ -379,3 +379,76 @@ def test_a_session_that_cannot_build_a_cpu_aligner_reports_the_gpu_failure():
 def test_a_session_without_any_aligner_says_so():
     session = ka.KrillSession(FakeKrill(fail_gpu=True, fail_cpu=True), "rna002", True)
     assert session.aligner is None and session.use_gpu is False
+
+
+# --------------------------------------------------------------------------
+# one aligner per process, and several GPU processes on one device
+# --------------------------------------------------------------------------
+def test_a_process_builds_one_aligner_for_one_set_of_options():
+    krill = _GpuKrill()
+    first = ka.shared_session(krill, "rna002", True, hmm_confidence=False, num_thread=1)
+    again = ka.shared_session(krill, "rna002", True, num_thread=1, hmm_confidence=False)
+    assert again is first and len(krill.built) == 1
+    # other options are another aligner: results must never depend on who asked first
+    assert ka.shared_session(krill, "rna002", True, hmm_confidence=True, num_thread=1) is not first
+    assert ka.shared_session(krill, "rna004", True, hmm_confidence=False, num_thread=1) is not first
+    assert ka.shared_session(krill, "rna002", False, hmm_confidence=False, num_thread=1) is not first
+    assert [(r.use_gpu, r.kwargs["hmm_confidence"]) for r in krill.built] == [
+        (True, False), (True, True), (True, False), (False, False)]
+
+
+def test_the_shared_session_keeps_its_recovery_state_between_calls():
+    krill = _GpuKrill(die_on_calls={0})
+    session = ka.shared_session(krill, "rna002", True)
+    assert session.align_reads_variants("s", "A") == "many:A:cpu"          # fault, repeated on the CPU
+    again = ka.shared_session(krill, "rna002", True)
+    assert again is session and again.use_gpu and again.gpu_failures == 1
+    assert again.align_reads_variants("s", "B") == "many:B:gpu"            # the next interval is on the GPU
+    assert [r.use_gpu for r in krill.built] == [True, False, True]         # and nothing was built for it
+
+
+def test_a_shared_session_without_an_aligner_is_replaced():
+    krill = FakeKrill(fail_gpu=True, fail_cpu=True, gpu_capable=False)
+    dead = ka.shared_session(krill, "rna002", False)
+    assert dead.aligner is None
+    krill.fail_cpu = False
+    alive = ka.shared_session(krill, "rna002", False)
+    assert alive is not dead and alive.aligner is not None
+    assert ka.shared_session(krill, "rna002", False) is alive
+
+
+def test_releasing_the_shared_sessions_frees_their_aligners():
+    krill = _GpuKrill()
+    session = ka.shared_session(krill, "rna002", True)
+    assert krill.built[0].ref() is not None
+    del session
+    ka.release_shared_sessions()
+    assert krill.built[0].ref() is None            # the device memory it held is given back
+    ka.shared_session(krill, "rna002", True)
+    assert len(krill.built) == 2
+
+
+class _WithMemFrac(_GpuKrill):
+    class Aligner:                                  # only looked at, never built, by gpu_memory_share
+        cuda_mem_frac = 0.0
+
+
+def test_several_gpu_processes_are_each_given_a_share_of_the_device():
+    krill = _WithMemFrac()
+    assert ka.gpu_memory_share(krill, 0) == {} and ka.gpu_memory_share(krill, 1) == {}
+    assert ka.gpu_memory_share(krill, 2) == {"cuda_mem_frac": 0.45}
+    assert ka.gpu_memory_share(krill, 4) == {"cuda_mem_frac": 0.225}
+    # the shares of processes that build one after the other never add up to the whole device
+    for n in (2, 3, 4, 8, 16):
+        f, free, taken = ka.gpu_memory_share(krill, n)["cuda_mem_frac"], 1.0, 0.0
+        for _ in range(n):
+            taken += f * free
+            free -= f * free
+        assert 0.5 < taken < 0.91 and 0 < f < 1
+
+
+def test_no_share_is_requested_from_a_backend_that_cannot_take_one():
+    assert ka.gpu_memory_share(_GpuKrill(), 4) == {}                       # krill before 0.1.7: no such option
+    cpu_only = _WithMemFrac()
+    cpu_only.built_with_cuda = False
+    assert ka.gpu_memory_share(cpu_only, 4) == {}                          # nothing to share

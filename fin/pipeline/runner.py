@@ -240,24 +240,33 @@ class PipelineRunner:
             self._prepare_sample_evidence()
 
         # Process each interval (serial by default; opt-in process parallelism).
-        interval_outputs: List[IntervalOutput] = []
-        if self.config.threads <= 1:
-            for i, interval in enumerate(intervals):
-                logger.info("Processing interval %d/%d: %s", i + 1, len(intervals), interval.region_string)
-                quant = self.process_interval(interval)
-                if quant is not None:
-                    interval_outputs.append(quant)
-        else:
-            from fin.pipeline.parallel import run_parallel
+        from fin.scoring.krill_aligner import release_shared_sessions
 
-            log_level = logging.getLevelName(logging.getLogger("fin").getEffectiveLevel())
-            interval_outputs = run_parallel(
-                self.config,
-                intervals,
-                self.config.threads,
-                self.config.gpu_workers,
-                log_level,
-            )
+        interval_outputs: List[IntervalOutput] = []
+        try:
+            if self.config.threads <= 1:
+                for i, interval in enumerate(intervals):
+                    logger.info("Processing interval %d/%d: %s", i + 1, len(intervals), interval.region_string)
+                    quant = self.process_interval(interval)
+                    if quant is not None:
+                        interval_outputs.append(quant)
+            else:
+                from fin.pipeline.parallel import run_parallel
+
+                log_level = logging.getLevelName(logging.getLogger("fin").getEffectiveLevel())
+                interval_outputs = run_parallel(
+                    self.config,
+                    intervals,
+                    self.config.threads,
+                    self.config.gpu_workers,
+                    log_level,
+                )
+        finally:
+            # The interval work is over, or has failed: free the aligner it
+            # shared (and its device memory). The sample-level signal passes
+            # build their own, and a run that failed must not leave one behind
+            # for the next run of this process to find the device occupied.
+            release_shared_sessions()
 
         refit_effective = bool(getattr(
             self.config, "post_selection_refit_effective", False
@@ -2863,6 +2872,9 @@ class PipelineRunner:
                 pass
         self._run_local_evidence = set()
         self._close_jc_context()
+        from fin.scoring.krill_aligner import release_shared_sessions
+
+        release_shared_sessions()
         if self._gtf_reader:
             self._gtf_reader.close()
         if self._signal_reader:

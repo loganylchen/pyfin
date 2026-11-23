@@ -74,8 +74,8 @@ fallback otherwise (`fin/analysis/sample_nuisance.py:608`).
 
 Discovery uses the pooled fit. **Assignment refits it leave-one-interval-out**
 -- excluding the interval's own reads -- so an interval cannot set the
-yardstick it is then measured by (`fin/pipeline/runner.py:2150`,
-`fin/pipeline/runner.py:2152`).
+yardstick it is then measured by (`fin/pipeline/runner.py:2159`,
+`fin/pipeline/runner.py:2161`).
 
 Sample-level evidence is cached and shared across runs of the same sample.
 What is cached is the common evidence, never a verdict about a candidate.
@@ -109,7 +109,7 @@ What is cached is the common evidence, never a verdict about a candidate.
    `source="gtf"` does not make its new endpoints annotated.
 
 **Compatibility is computed here**, because the profile asks for it
-(`fin/pipeline/runner.py:768`, `fin/candidates/discovery.py:591`). §5.2 uses it.
+(`fin/pipeline/runner.py:777`, `fin/candidates/discovery.py:591`). §5.2 uses it.
 
 ---
 
@@ -125,7 +125,7 @@ interval selection (§5.2).
   (`fin/pipeline/selection.py:1055`). A candidate removed here cannot be
   repaired by the later junction snap -- it no longer exists.
 - **Junction dominance** is an additional conditional branch
-  (`fin/pipeline/runner.py:829`) and is **off** by default
+  (`fin/pipeline/runner.py:838`) and is **off** by default
   (`fin/pipeline/config.py:1003`).
 
 **The junction registry records evidence; it is not a third gate.** No gate
@@ -143,8 +143,8 @@ Every read is re-mapped to every candidate cDNA **in the interval**, producing
 a read x candidate alignment-score matrix. Families govern *discovery*; they
 are not the boundary of assignment competition -- the runner hands the whole
 interval candidate set to `Assigner.assign` and the matrix is built over all
-of it (`fin/pipeline/runner.py:2554`, `fin/pipeline/assignment.py:1020`,
-`:1046`). Exact AS ties are what the signal
+of it (`fin/pipeline/runner.py:2563`, `fin/pipeline/assignment.py:1027`,
+`:1053`). Exact AS ties are what the signal
 layer exists to break; a read with a single best candidate is already decided.
 
 ### 4.2 Junction scoring (M2)
@@ -158,7 +158,7 @@ Two windows, easily confused:
 The tied pairs of an interval are eventaligned in chunks of whole reads; a
 chunk closes once it holds `m2_batch_pairs` (2000) read-candidate pairs, so it
 can exceed that by less than one read's tie (`fin/pipeline/assignment.py:53`,
-`:558`). Each chunk is reduced to its scores before the next, which bounds
+`:565`). Each chunk is reduced to its scores before the next, which bounds
 memory on an extreme-depth interval. With eventalign on the CPU a read's
 score depends only on that read, so when every call succeeds the chunking
 does not enter the result; a chunk whose call fails takes the per-read path
@@ -168,7 +168,7 @@ alone, which leaves its reads without coverage evidence.
 candidate alignment. A sufficient structure-level score margin can select a
 structure **without** verified coverage; verified coverage is additionally
 required for a candidate to contribute a `covered_vote`
-(`fin/pipeline/assignment.py:476`, `:626`, `:1183`).
+(`fin/pipeline/assignment.py:483`, `:633`, `:1190`).
 
 ### 4.3 Endpoint channels
 
@@ -182,7 +182,7 @@ A softmax over the combined costs gives each read a distribution over
 candidates. **This is not an abundance EM** -- abundance comes later.
 
 The no-vote fallback has a specific shape worth stating, because it is easy to
-get backwards (`fin/pipeline/assignment.py:1211`):
+get backwards (`fin/pipeline/assignment.py:1218`):
 
 - **With covered votes:** normalise over *structures*, then divide each
   structure's share among its tied candidates.
@@ -197,8 +197,8 @@ These are different and the distinction matters when reading a run:
 | Situation | Behaviour |
 |---|---|
 | krill not installed | the command line **stops at start-up** (`fin/preflight.py:94`); through the Python API, or with `--no-preflight`, the unguarded import **raises** at the first interval that reaches assignment (`fin/pipeline/assignment.py:385`) |
-| krill imports, backend yields no aligner | AS ties preserved, no junction scores (`fin/pipeline/assignment.py:410`) |
-| invalid sequence payload, missing result, too few scored hypotheses | abstain (`fin/pipeline/assignment.py:513`, `:589`, `:646`) |
+| krill imports, backend yields no aligner | AS ties preserved, no junction scores (`fin/pipeline/assignment.py:417`) |
+| invalid sequence payload, missing result, too few scored hypotheses | abstain (`fin/pipeline/assignment.py:520`, `:596`, `:653`) |
 | a batch call fails | per-read fallback for the reads of that call only |
 | the GPU fails during a call (CUDA krill >= 0.1.7) | that call is repeated on a CPU aligner and the next calls go to a new GPU aligner; after three failures in the process, or if no GPU aligner can be rebuilt, the work stays on the CPU (`fin/scoring/krill_aligner.py:258`); if no CPU aligner can be built, the remaining ties abstain |
 | poly(A) unavailable | its own path (`fin/scoring/polya.py:61`) |
@@ -283,7 +283,7 @@ selection subtracts qualifying annotated candidates from the drop set
 7. **It changes this gate only.** It does not resurrect candidates dropped by
    earlier gates (they stay masked, `fin/pipeline/selection.py:367`), does not
    add candidates, does not move read mass, and does not bypass the global
-   abundance cascade (`fin/pipeline/runner.py:369`).
+   abundance cascade (`fin/pipeline/runner.py:378`).
 
 > **The distinction to carry away:** under the shipped profile an annotated
 > model may survive the support gate **without winning any individual M1 or
@@ -325,7 +325,7 @@ the refit diagnostics only.
 candidate, including TPM), `junction_support.tsv`, `abundance_refit.json`,
 `run_manifest.json`, `run_summary.json` (written last, by the command line),
 and a folded-TSS recovery report where applicable
-(`fin/pipeline/runner.py:344`, `:355`, `:534`; the manifest at
+(`fin/pipeline/runner.py:353`, `:364`, `:543`; the manifest at
 `fin/cli.py:840`, the summary at `fin/cli.py:884`). Artifacts
 are conditional -- an empty or failed run does not produce all of them. Field
 definitions are in [`USAGE.md`](USAGE.md).

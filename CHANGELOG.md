@@ -53,6 +53,15 @@ checked is under "Verification" below; what it does not cover is said there.
   abstain otherwise, and a failed poly(A) batch still switches the poly(A)
   evidence off for the sample. See `docs/USAGE.md` section 2.4. With the CPU
   backend of the shipped images this path is never taken.
+- **One signal aligner per worker.** The junction scoring built a new krill
+  aligner for every interval. On a CUDA build each of those reserves its share
+  of the device memory again; krill's own rule is one aligner, reused. Every
+  worker process now builds one for the junction scoring and uses it for all
+  its intervals, and gives it back when the interval work is over, before the
+  sample-level poly(A) passes build theirs. With `--gpu-workers G` greater
+  than one (krill 0.1.7 or later), each GPU worker takes `0.9 / G` of the free
+  device memory instead of 0.9: before, the first worker left the second a
+  tenth of the device. Results on the CPU are unchanged.
 - **The `pyfin` command is installed.** Only `fin` was; every document used
   `pyfin`.
 - **`pyslow5 >= 1.0` is required.** Older versions were allowed by the package

@@ -177,8 +177,8 @@ Look at `run_summary.json`:
   candidates. These are the only reads the signal is asked about; a read with
   a single best candidate is already decided.
 - `scored_contrasts` -- ties in which **at least two candidates received a
-  valid signal score**. It is counted (`fin/pipeline/assignment.py:640`,
-  `:692`) before the decision margin is applied (`:1189`), so it means "a
+  valid signal score**. It is counted (`fin/pipeline/assignment.py:647`,
+  `:699`) before the decision margin is applied (`:1196`), so it means "a
   junction contrast was scored", not "the assignment changed".
 
 These two counters are about the **junction** scoring only. The poly(A)
@@ -197,7 +197,7 @@ Signal can legitimately abstain, per read, when:
 
 What is **not** abstention: a structure selected on a sufficient score margin
 *without* a verified covered span. Coverage controls whether that structure
-also contributes to the prior (`fin/pipeline/assignment.py:1188`); its absence
+also contributes to the prior (`fin/pipeline/assignment.py:1195`); its absence
 is not a failure to score.
 
 None of these stop the run, and none of them mean your inputs are wrong. What
@@ -259,8 +259,18 @@ not establish that your inputs agree.
 `--no-gpu` forces the CPU path for the EM **and is passed to krill as well**.
 A CUDA-built krill requests the GPU when `krill.built_with_cuda` is true and a
 device is visible, and falls back to CPU if initialisation fails
-(`fin/pipeline/assignment.py:405`, `fin/scoring/krill_aligner.py:135`). So the
+(`fin/pipeline/assignment.py:410`, `fin/scoring/krill_aligner.py:135`). So the
 two accelerations are separate installs but not separate switches.
+
+With a CUDA build of krill, each process that scores junctions builds one
+aligner for it and reuses it for all its intervals. An aligner reserves device
+memory when it is built: 0.9 of what is free, or `0.9 / G` when `--gpu-workers
+G` is greater than one (krill 0.1.7 or later), so that G workers can share a
+device. The shares are not equal -- each worker takes its fraction of what the
+earlier ones left -- and reads that do not fit a worker's share are aligned on
+the CPU by krill. With `--threads 1` the single process follows `--gpu` /
+`--no-gpu`. With more threads, only `--gpu-workers` of the workers use the
+GPU, and the default is none of them.
 
 A GPU can also fail in the middle of a run (a CUDA error, an allocation that
 does not fit). With krill 0.1.7 or later PyFIN logs it, repeats the batch that

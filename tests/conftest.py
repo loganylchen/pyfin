@@ -19,10 +19,13 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
-def _fresh_gpu_failure_budget():
-    """The count of GPU failures is per process; no test inherits another's."""
+def _fresh_krill_process_state():
+    """The GPU failure count and the shared aligner sessions are per process;
+    no test inherits another's."""
     from fin.scoring import krill_aligner
 
     krill_aligner._gpu_failures.clear()
+    krill_aligner.release_shared_sessions()
     yield
     krill_aligner._gpu_failures.clear()
+    krill_aligner.release_shared_sessions()
