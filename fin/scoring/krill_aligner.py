@@ -10,10 +10,11 @@ returns the *effective* device so callers can keep the two in sync.
 """
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import re
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,33 @@ def unmodelled_kmer(kmer: str) -> bool:
 
 def is_gpu_runtime_failure(exc: BaseException) -> bool:
     return isinstance(exc, RuntimeError) and GPU_RUNTIME_FAILURE in str(exc)
+
+
+# GPU runtime failures seen by this process, per CUDA device. One fault costs
+# one batch a detour through the CPU; a device that keeps failing is given up
+# for the rest of the process, so that thousands of intervals do not each
+# build a GPU aligner (0.9 of the free device memory) only to see it fail.
+MAX_GPU_FAILURES = 3
+_gpu_failures: Dict[int, int] = {}
+
+
+def gpu_given_up(device: int = 0) -> bool:
+    return _gpu_failures.get(device, 0) >= MAX_GPU_FAILURES
+
+
+def _drop_tracebacks(exc: BaseException) -> None:
+    """Clear the traceback of ``exc`` and of every exception it chains to.
+
+    A traceback keeps its frames alive, and with them the aligner that failed.
+    """
+    seen, todo = set(), [exc]
+    while todo:
+        exc = todo.pop()
+        if exc is None or id(exc) in seen:
+            continue
+        seen.add(id(exc))
+        exc.__traceback__ = None
+        todo += [exc.__cause__, exc.__context__]      # the two can be different exceptions
 
 
 def krill_thread_count() -> int:
@@ -108,6 +136,8 @@ def make_krill_aligner(
     krill,
     pore: str,
     use_gpu: bool,
+    *,
+    gpu_only: bool = False,
     **kwargs,
 ) -> Tuple[Optional[object], bool]:
     """Build a krill aligner honoring ``use_gpu``, GPU->CPU fallback on init error.
@@ -116,6 +146,8 @@ def make_krill_aligner(
         krill: imported krill module.
         pore: krill pore model.
         use_gpu: request GPU; on init failure retry once on CPU.
+        gpu_only: with ``use_gpu``, return ``(None, False)`` instead of a CPU
+            aligner when no GPU aligner can be had (the caller has a CPU one).
         **kwargs: forwarded verbatim to ``krill.Aligner`` (e.g.
             ``hmm_confidence``, ``polya``, ``num_thread``).
 
@@ -123,16 +155,20 @@ def make_krill_aligner(
         ``(aligner, effective_gpu)``. ``effective_gpu`` reflects the device the
         returned aligner actually built on, so the matching
         ``align_read_variants`` call can pass the same flag. ``(None, False)``
-        only when even the CPU build fails -- caller should treat that as
-        "krill unavailable" and degrade gracefully.
+        when even the CPU build fails -- the caller should treat that as
+        "krill unavailable" and degrade gracefully -- and, with ``gpu_only``,
+        when no GPU aligner can be had (no CPU build is attempted then).
     """
     # HONEST backend: a CPU-only krill build would score on the CPU even when we
     # pass use_gpu=True (silent, only a UserWarning), and returning use_gpu=True
     # would make the caller mislabel the eventalign as GPU. Trust the build, not
     # the request: only claim GPU when krill can actually use one.
     want_gpu = bool(use_gpu)
-    effective = want_gpu and krill_gpu_available(krill)
-    if want_gpu and not effective:
+    given_up = want_gpu and gpu_given_up(int(kwargs.get("cuda_dev_id", 0) or 0))
+    effective = want_gpu and not given_up and krill_gpu_available(krill)
+    if gpu_only and want_gpu and not effective:
+        return None, False
+    if want_gpu and not effective and not given_up:
         global _WARNED_KRILL_CPU_ONLY
         if not _WARNED_KRILL_CPU_ONLY:
             logger.warning(
@@ -147,6 +183,9 @@ def make_krill_aligner(
     try:
         return krill.Aligner(pore=pore, use_gpu=effective, **kwargs), effective
     except Exception as exc:  # noqa: BLE001 - krill raises broad errors
+        if effective and gpu_only:
+            logger.warning("krill GPU aligner init failed (%s)", exc)
+            return None, False
         if effective:
             logger.warning(
                 "krill GPU aligner init failed (%s); retrying on CPU", exc
@@ -161,65 +200,104 @@ def make_krill_aligner(
 
 
 class KrillSession:
-    """One krill aligner for a stretch of work, replaced by a CPU one if the GPU fails.
+    """The krill aligner for a stretch of work, with recovery from a GPU fault.
 
     After a GPU runtime failure krill returns no results for that call and the
-    aligner refuses every later call. Left alone, each remaining batch of the
-    interval would fail in turn and its reads would quietly lose their signal
-    evidence. The session rebuilds the aligner on the CPU with the same
-    options, repeats the failed call there, and stays on the CPU. CPU and GPU
-    eventalign differ slightly on a few percent of reads, so the switch is
-    logged.
+    aligner refuses every later call. Left alone, each remaining batch would
+    fail in turn and its reads would quietly lose their signal evidence.
+
+    The session treats the fault as that batch's problem: the failed call is
+    repeated on a CPU aligner (built once, with the same options), and a fresh
+    GPU aligner is built for the calls that follow. Only when the device has
+    failed ``MAX_GPU_FAILURES`` times in this process, or no GPU aligner can
+    be rebuilt, does the work stay on the CPU -- from then on in every session
+    of the process. CPU and GPU eventalign differ slightly on a few percent of
+    reads, so every repeat is logged.
 
     ``aligner`` is ``None`` when no aligner could be built at all, or when the
-    GPU failed and no CPU aligner could replace it; callers check it as they
-    checked ``make_krill_aligner``'s result. A session without an aligner
-    refuses calls: handing ``aligner=None`` to krill would make it build one
-    of its own for every call.
+    GPU failed and no CPU aligner could be built for the repeat; callers check
+    it as they checked ``make_krill_aligner``'s result. A session without an
+    aligner refuses calls: handing ``aligner=None`` to krill would make it
+    build one of its own for every call.
     """
 
     def __init__(self, krill, pore: str, use_gpu: bool, **aligner_kwargs):
         self.krill = krill
         self.pore = pore
         self.aligner_kwargs = aligner_kwargs
+        self.device = int(aligner_kwargs.get("cuda_dev_id", 0) or 0)
         self.aligner, self.use_gpu = make_krill_aligner(krill, pore, use_gpu, **aligner_kwargs)
+        self.gpu_failures = 0
+        self._cpu_aligner = None
 
     @property
     def kmer_size(self) -> int:
         return pore_kmer_size(self.pore, self.aligner)
 
-    def to_cpu(self, exc: BaseException) -> None:
-        """Replace the aligner by a CPU one; raise ``exc`` if that is impossible."""
-        logger.warning(
-            "krill GPU failure (%s); continuing this work on the CPU. CPU and GPU "
-            "eventalign differ slightly on a few percent of reads.", exc,
-        )
-        # the GPU aligner is unusable whatever happens next: never keep it
-        self.aligner, self.use_gpu = None, False
-        aligner, _ = make_krill_aligner(self.krill, self.pore, False, **self.aligner_kwargs)
-        if aligner is None:
-            raise exc
-        self.aligner = aligner
+    def run(self, call):
+        """``call(aligner, use_gpu)`` on the session's aligner.
 
-    def _call(self, name: str, signal_path, payload, **call_kwargs):
+        After a GPU runtime failure the call is made once more, on a CPU
+        aligner. Any other exception is the caller's.
+        """
         if self.aligner is None:
             raise RuntimeError("krill aligner unavailable")
-
-        def run():
-            return getattr(self.krill, name)(
-                signal_path, *payload, pore=self.pore, use_gpu=self.use_gpu,
-                aligner=self.aligner, **call_kwargs,
-            )
         try:
-            return run()
+            return call(self.aligner, self.use_gpu)
         except RuntimeError as exc:
             if not is_gpu_runtime_failure(exc):
                 raise
-            self.to_cpu(exc)
-            return run()
+            failure = exc
+        # Outside the handler on purpose, and without tracebacks: their frames
+        # hold the failed aligner. It has to be gone before a new GPU aligner
+        # is built -- it still holds its share of the device memory, and
+        # destroying it after its replacement exists can break the replacement.
+        _drop_tracebacks(failure)
+        return self._repeat_on_cpu(call, failure)
+
+    def _repeat_on_cpu(self, call, failure: BaseException):
+        self.gpu_failures += 1
+        _gpu_failures[self.device] = _gpu_failures.get(self.device, 0) + 1
+        self.aligner, self.use_gpu = None, False       # the failed aligner is never used again
+        if self._cpu_aligner is None:
+            self._cpu_aligner, _ = make_krill_aligner(
+                self.krill, self.pore, False, **self.aligner_kwargs)
+        if self._cpu_aligner is None:
+            raise failure
+        logger.warning(
+            "krill GPU failure (%s); repeating this batch on the CPU. CPU and GPU "
+            "eventalign differ slightly on a few percent of reads.", failure,
+        )
+        try:
+            return call(self._cpu_aligner, False)
+        finally:
+            self._choose_next_aligner()
+
+    def _choose_next_aligner(self) -> None:
+        """After a GPU failure: a new GPU aligner, unless the device is given up."""
+        self.aligner, self.use_gpu = self._cpu_aligner, False
+        if gpu_given_up(self.device):
+            logger.warning(
+                "krill: GPU %d failed %d times in this process; its signal work "
+                "runs on the CPU from here on", self.device, _gpu_failures[self.device],
+            )
+            return
+        gc.collect()        # the failed aligner must be gone before a new one is built
+        aligner, on_gpu = make_krill_aligner(
+            self.krill, self.pore, True, gpu_only=True, **self.aligner_kwargs)
+        if aligner is None or not on_gpu:
+            # a device that will not take a new aligner is given up like one that keeps failing
+            _gpu_failures[self.device] = max(_gpu_failures.get(self.device, 0), MAX_GPU_FAILURES)
+            logger.warning(
+                "krill: no aligner could be rebuilt on GPU %d; this process does its "
+                "signal work on the CPU from here on", self.device)
+            return
+        self.aligner, self.use_gpu = aligner, True
 
     def align_reads_variants(self, signal_path, reads_variants, **call_kwargs):
-        return self._call("align_reads_variants", signal_path, (reads_variants,), **call_kwargs)
+        return self.run(lambda aligner, use_gpu: self.krill.align_reads_variants(
+            signal_path, reads_variants, pore=self.pore, use_gpu=use_gpu, aligner=aligner, **call_kwargs))
 
     def align_read_variants(self, signal_path, read_id, sequences, **call_kwargs):
-        return self._call("align_read_variants", signal_path, (read_id, sequences), **call_kwargs)
+        return self.run(lambda aligner, use_gpu: self.krill.align_read_variants(
+            signal_path, read_id, sequences, pore=self.pore, use_gpu=use_gpu, aligner=aligner, **call_kwargs))

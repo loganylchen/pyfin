@@ -351,7 +351,7 @@ def _gpu_then_cpu(monkeypatch):
     """The aligner factory as on a GPU host: the first build is on the GPU, a rebuild is asked for the CPU."""
     built = []
 
-    def make(_krill, _pore, use_gpu, **kwargs):
+    def make(_krill, _pore, use_gpu, gpu_only=False, **kwargs):
         built.append((bool(use_gpu), kwargs))
         return ("gpu" if use_gpu else "cpu"), bool(use_gpu)
 
@@ -374,10 +374,10 @@ def test_a_gpu_failure_repeats_the_chunk_on_the_cpu_and_loses_nothing(monkeypatc
     assert out == whole                                  # same scores, ties, refinements, coverage
     assert backend.singular == []                        # no read was pushed to one-by-one scoring
     assert backend.calls[2] == backend.calls[1]          # the failed chunk, again
-    # GPU until it failed; the repeat and every later chunk on the rebuilt CPU aligner
+    # only the failed chunk is repeated on the CPU; the chunks after it are on the GPU again
     assert backend.aligners[:3] == [("gpu", True), ("gpu", True), ("cpu", False)]
-    assert set(backend.aligners[3:]) == {("cpu", False)} and len(backend.aligners) > 3
-    assert [gpu for gpu, _ in built] == [True, False] and built[0][1] == built[1][1]
+    assert set(backend.aligners[3:]) == {("gpu", True)} and len(backend.aligners) > 3
+    assert [gpu for gpu, _ in built] == [True, False, True] and built[0][1] == built[1][1] == built[2][1]
 
 
 def test_a_gpu_failure_in_one_by_one_scoring_is_repeated_on_the_cpu(monkeypatch):
@@ -405,9 +405,11 @@ def test_a_gpu_failure_in_one_by_one_scoring_is_repeated_on_the_cpu(monkeypatch)
         np.array([[10.0 if c in _tie(k) else 5.0 for c in LABELS] for k in range(N_READS)]),
     )
     assert out == reference
-    assert seen[:3] == [("gpu", True)] * 3 and set(seen[3:]) == {("cpu", False)}
-    assert len(backend.singular) == len(seen) - 1        # the failed pair was scored once, on the CPU
-    assert [gpu for gpu, _ in built] == [True, False]
+    # the failed pair is scored once, on the CPU; the pairs after it are on the GPU again
+    assert seen[:4] == [("gpu", True)] * 3 + [("cpu", False)]
+    assert set(seen[4:]) == {("gpu", True)} and len(seen) > 4
+    assert len(backend.singular) == len(seen) - 1
+    assert [gpu for gpu, _ in built] == [True, False, True]
 
 
 def test_a_gpu_failure_with_no_cpu_aligner_abstains_and_touches_krill_no_more(monkeypatch):
@@ -416,7 +418,7 @@ def test_a_gpu_failure_with_no_cpu_aligner_abstains_and_touches_krill_no_more(mo
     _install(monkeypatch, backend)
     built = []
 
-    def make(_krill, _pore, use_gpu, **kwargs):
+    def make(_krill, _pore, use_gpu, gpu_only=False, **kwargs):
         built.append(bool(use_gpu))
         return ("gpu", True) if use_gpu else (None, False)       # the CPU aligner cannot be built
 

@@ -7,6 +7,8 @@ API (``built_with_cuda`` bool ATTRIBUTE + ``gpu_device_count()`` CALL) so the
 helper only claims GPU when the build actually supports it, and can be configured
 to raise on a GPU build (mimicking a GPU-less host).
 """
+import pytest
+
 from fin import scoring  # noqa: F401 - ensure package import path
 import fin.scoring.krill_aligner as ka
 from fin.scoring.krill_aligner import make_krill_aligner
@@ -139,9 +141,13 @@ class _GpuKrill:
 
     built_with_cuda = True
 
-    def __init__(self, die_on_call=None, cpu_unbuildable=False):
-        self.die_on_call, self.cpu_unbuildable = die_on_call, cpu_unbuildable
-        self.built, self.calls = [], []
+    def __init__(self, die_on_calls=(), cpu_unbuildable=False, gpu_rebuild_fails=False,
+                 cyclic=False, chain=None):
+        self.cyclic, self.chain = cyclic, chain
+        self.die_on_calls = set(die_on_calls)
+        self.cpu_unbuildable, self.gpu_rebuild_fails = cpu_unbuildable, gpu_rebuild_fails
+        # records, not the aligners themselves: the fake must not keep one alive
+        self.built, self.calls, self.failed_alive_at_build = [], [], []
 
     def gpu_device_count(self):
         return 1
@@ -149,19 +155,49 @@ class _GpuKrill:
     def Aligner(self, pore, use_gpu, **kwargs):  # noqa: N802 - mimic krill API
         if not use_gpu and self.cpu_unbuildable:
             raise RuntimeError("out of memory")
+        if use_gpu and self.gpu_rebuild_fails and any(a.use_gpu for a in self.built):
+            raise RuntimeError("GPU initialisation error; see stderr")
+        import types
+        import weakref
+
+        # is an aligner that failed still alive (holding its GPU memory) while this one is built?
+        # (no gc here: releasing it in time is the job of the code under test)
+        self.failed_alive_at_build.append(
+            any(r.failed and r.ref() is not None for r in self.built))
         aligner = _Aligner(pore, use_gpu, **kwargs)
         aligner.dead = False
-        self.built.append(aligner)
+        aligner.serial = len(self.built)
+        if self.cyclic:
+            aligner.loop = aligner           # only a garbage collection frees it
+        self.built.append(types.SimpleNamespace(
+            use_gpu=use_gpu, kwargs=kwargs, ref=weakref.ref(aligner), failed=False))
         return aligner
 
     def _run(self, kind, payload, *, pore, use_gpu, aligner, **kwargs):
         assert use_gpu == aligner.use_gpu and pore == aligner.pore
         index = len(self.calls)
-        self.calls.append((kind, payload, aligner.use_gpu, kwargs))
+        self.calls.append((kind, payload, aligner.use_gpu, kwargs, aligner.serial))
         if aligner.dead:
             raise RuntimeError("GPU runtime failure during an earlier align()")
-        if aligner.use_gpu and index == self.die_on_call:
+        if aligner.use_gpu and index in self.die_on_calls:
             aligner.dead = True
+            self.built[aligner.serial].failed = True
+            if self.chain == "cause":           # a wrapper re-raising with an explicit cause
+                try:
+                    raise OSError("CUDA error")
+                except OSError as inner:
+                    raise RuntimeError("GPU runtime failure during align(); no results") from inner
+            if self.chain == "both":            # a cause, and a context the cause does not lead to
+                cause = KeyError("device state")
+                try:
+                    raise OSError("CUDA error")
+                except OSError:
+                    raise RuntimeError("GPU runtime failure during align(); no results") from cause
+            if self.chain == "context":         # raised while another exception was being handled
+                try:
+                    raise OSError("CUDA error")
+                except OSError:
+                    raise RuntimeError("GPU runtime failure during align(); no results")
             raise RuntimeError("GPU runtime failure during align(); no results")
         return f"{kind}:{payload}:{'gpu' if aligner.use_gpu else 'cpu'}"
 
@@ -177,23 +213,130 @@ class _GpuKrill:
         return self._run("one", (read_id, sequences), pore=pore, use_gpu=use_gpu, aligner=aligner, **extra)
 
 
-def test_a_session_repeats_the_failed_call_on_the_cpu_and_stays_there(caplog):
-    import pytest
+def _devices(krill):
+    return ["gpu" if c[2] else "cpu" for c in krill.calls]
 
-    krill = _GpuKrill(die_on_call=1)
+
+def test_only_the_failed_batch_goes_to_the_cpu_and_the_next_one_is_back_on_the_gpu(caplog):
+    krill = _GpuKrill(die_on_calls={1})
     session = ka.KrillSession(krill, "rna004", True, hmm_confidence=False, num_thread=3)
     assert session.use_gpu and session.kmer_size == 9
     assert session.align_reads_variants("s", "A", start=1) == "many:A:gpu"
     with caplog.at_level("WARNING"):
         assert session.align_reads_variants("s", "B", start=2) == "many:B:cpu"      # repeated, not lost
-    assert "continuing this work on the CPU" in caplog.text
-    assert session.align_read_variants("s", "r", "C") == "one:('r', 'C'):cpu"
-    assert not session.use_gpu
-    # the CPU aligner was built once, with the very options of the GPU one
-    assert [(a.use_gpu, a.kwargs) for a in krill.built] == [
-        (True, dict(hmm_confidence=False, num_thread=3)), (False, dict(hmm_confidence=False, num_thread=3))]
+    assert "repeating this batch on the CPU" in caplog.text
+    assert session.use_gpu and session.gpu_failures == 1
+    assert session.align_reads_variants("s", "C", start=3) == "many:C:gpu"
+    assert session.align_read_variants("s", "r", "D") == "one:('r', 'D'):gpu"
+    # A on the GPU; B fails there and is repeated on the CPU; C and D on the GPU again
+    assert _devices(krill) == ["gpu", "gpu", "cpu", "gpu", "gpu"]
     # the failed call was repeated with the same payload and keywords
-    assert [(c[1], c[2], c[3]) for c in krill.calls[1:3]] == [("B", True, {"start": 2}), ("B", False, {"start": 2})]
+    assert [(c[1], c[3]) for c in krill.calls[1:3]] == [("B", {"start": 2}), ("B", {"start": 2})]
+    # the failed GPU aligner is never called again: C and D run on a NEW one
+    gpu_serials = [c[4] for c in krill.calls if c[2]]
+    assert gpu_serials[0] == gpu_serials[1] != gpu_serials[2] == gpu_serials[3]
+    # every aligner was built with the same options
+    assert [(a.use_gpu, a.kwargs) for a in krill.built] == [
+        (True, dict(hmm_confidence=False, num_thread=3)),
+        (False, dict(hmm_confidence=False, num_thread=3)),
+        (True, dict(hmm_confidence=False, num_thread=3))]
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"chain": "cause"}, {"chain": "context"}, {"chain": "both"}, {"cyclic": True}],
+    ids=["plain", "explicit-cause", "implicit-context", "cause-and-other-context", "reference-cycle"])
+def test_the_failed_aligner_is_released_before_its_replacement_is_built(kwargs):
+    # A failed aligner still holds its share of the device memory, and destroying it after its
+    # replacement exists can break the replacement. A traceback anywhere in the exception chain
+    # keeps it alive; so does a reference cycle until a collection runs.
+    krill = _GpuKrill(die_on_calls={0, 2}, **kwargs)
+    session = ka.KrillSession(krill, "rna002", True)
+    session.align_reads_variants("s", "A")
+    session.align_read_variants("s", "r", "B")
+    assert [r.use_gpu for r in krill.built] == [True, False, True, True]
+    gpu_builds = [alive for r, alive in zip(krill.built, krill.failed_alive_at_build) if r.use_gpu]
+    assert gpu_builds == [False, False, False]         # no failed aligner alive when a GPU one is built
+    assert krill.built[0].ref() is None and krill.built[2].ref() is None
+
+
+def test_three_failures_give_the_device_up_for_the_whole_process(caplog):
+    krill = _GpuKrill(die_on_calls={0, 2, 4})          # every GPU attempt fails
+    session = ka.KrillSession(krill, "rna002", True)
+    assert ka.MAX_GPU_FAILURES == 3
+    with caplog.at_level("WARNING"):
+        out = [session.align_reads_variants("s", name) for name in "ABCDE"]
+    assert out == [f"many:{name}:cpu" for name in "ABCDE"]          # nothing lost
+    # A, B, C: tried on the GPU, repeated on the CPU. D, E: straight to the CPU.
+    assert _devices(krill) == ["gpu", "cpu", "gpu", "cpu", "gpu", "cpu", "cpu", "cpu"]
+    assert session.gpu_failures == 3 and not session.use_gpu and ka.gpu_given_up()
+    assert "failed 3 times in this process" in caplog.text
+    assert [r.use_gpu for r in krill.built] == [True, False, True, True]   # ONE CPU aligner, three GPU ones
+    assert len({c[4] for c in krill.calls if not c[2]}) == 1
+    # a later session of the same process does not touch the GPU at all
+    later = ka.KrillSession(krill, "rna002", True)
+    assert not later.use_gpu and later.align_reads_variants("s", "F") == "many:F:cpu"
+    assert [r.use_gpu for r in krill.built] == [True, False, True, True, False]
+
+
+def test_the_budget_is_per_process_not_per_session():
+    # one-batch intervals: each session sees a single failure, and the device is still given up
+    krill = _GpuKrill(die_on_calls={0, 2, 4})
+    for name in "ABC":
+        session = ka.KrillSession(krill, "rna002", True)
+        assert session.use_gpu
+        assert session.align_reads_variants("s", name) == f"many:{name}:cpu"
+    assert ka.gpu_given_up()
+    assert not ka.KrillSession(krill, "rna002", True).use_gpu
+    # another device has its own count
+    assert not ka.gpu_given_up(1)
+
+
+def test_one_fault_does_not_give_the_device_up():
+    krill = _GpuKrill(die_on_calls={0})
+    ka.KrillSession(krill, "rna002", True).align_reads_variants("s", "A")
+    assert not ka.gpu_given_up() and ka.KrillSession(krill, "rna002", True).use_gpu
+
+
+def test_a_gpu_that_cannot_be_rebuilt_leaves_the_work_on_the_cpu(caplog):
+    krill = _GpuKrill(die_on_calls={0}, gpu_rebuild_fails=True)
+    session = ka.KrillSession(krill, "rna002", True)
+    with caplog.at_level("WARNING"):
+        assert session.align_reads_variants("s", "A") == "many:A:cpu"
+    assert not session.use_gpu and session.aligner is not None
+    assert session.align_reads_variants("s", "B") == "many:B:cpu"
+    assert _devices(krill) == ["gpu", "cpu", "cpu"]
+    assert "no aligner could be rebuilt on GPU 0" in caplog.text
+    assert [r.use_gpu for r in krill.built] == [True, False]      # no second CPU aligner was built
+    # the device is given up for the process: a later session does not try it again
+    krill.gpu_rebuild_fails = False                               # even though it would now succeed
+    assert ka.gpu_given_up()
+    later = ka.KrillSession(krill, "rna002", True)
+    assert not later.use_gpu and [r.use_gpu for r in krill.built] == [True, False, False]
+
+
+def test_a_repeat_that_fails_on_the_cpu_still_leaves_a_usable_session():
+    import pytest
+
+    class _CpuRejects(_GpuKrill):
+        def _run(self, kind, payload, *, pore, use_gpu, aligner, **kwargs):
+            if not aligner.use_gpu:
+                self.calls.append((kind, payload, False, kwargs, aligner.serial))
+                raise ValueError("read 0: sequence contains unsupported base")
+            return super()._run(kind, payload, pore=pore, use_gpu=use_gpu, aligner=aligner, **kwargs)
+
+    krill = _CpuRejects(die_on_calls={0})
+    session = ka.KrillSession(krill, "rna002", True)
+    with pytest.raises(ValueError, match="unsupported base"):
+        session.align_reads_variants("s", "A")
+    assert session.use_gpu and session.aligner.serial == 2                # a new GPU aligner is in place
+    assert session.align_reads_variants("s", "B") == "many:B:gpu"
+
+
+def test_a_cpu_session_never_builds_a_gpu_aligner():
+    krill = _GpuKrill()
+    session = ka.KrillSession(krill, "rna002", False)
+    assert session.align_reads_variants("s", "A") == "many:A:cpu"
+    assert [a.use_gpu for a in krill.built] == [False] and session.gpu_failures == 0
 
 
 def test_a_session_leaves_every_other_error_alone():
@@ -220,7 +363,7 @@ class _ValueErrors(_GpuKrill):
 def test_a_session_that_cannot_build_a_cpu_aligner_reports_the_gpu_failure():
     import pytest
 
-    krill = _GpuKrill(die_on_call=0, cpu_unbuildable=True)
+    krill = _GpuKrill(die_on_calls={0}, cpu_unbuildable=True)
     session = ka.KrillSession(krill, "rna002", True)
     with pytest.raises(RuntimeError, match="GPU runtime failure"):
         session.align_reads_variants("s", "A")

@@ -40,17 +40,19 @@ checked is under "Verification" below; what it does not cover is said there.
   default profile -- a sample that used to pass it untouched because of one
   such read is now filtered.) The junction scoring already skipped candidates
   with other bases; it now also skips those shorter than the k-mer.
-- **After a GPU fault during a run, the work is retried on the CPU** (CUDA
+- **A GPU fault during a run costs one batch a detour through the CPU** (CUDA
   build of krill 0.1.7 or later; junction scoring, poly(A) estimation and the
-  fusion signal check). A CPU aligner is built, the affected batch is
-  repeated on it, and the remaining signal work of that interval stays
-  there. Before, every later batch of the interval failed in turn and its
-  reads quietly went without signal evidence. If the recovery fails, the
-  usual handling of a backend failure applies: a junction batch falls back to
+  fusion signal check). The batch that hit the fault is repeated on a CPU
+  aligner, and the batches after it run on a newly built GPU aligner. A device
+  that has failed three times in one process, or on which no aligner can be
+  rebuilt, is given up: that process does the rest of its signal work on the
+  CPU. Before, every later batch of the interval failed in turn and its reads
+  quietly went without signal evidence. If the recovery fails, the usual
+  handling of a backend failure applies: a junction batch falls back to
   scoring its reads one by one while an aligner is available and its ties
   abstain otherwise, and a failed poly(A) batch still switches the poly(A)
-  evidence off for the sample. See `docs/USAGE.md` section 2.4. With the CPU backend of the shipped images this path is never
-  taken.
+  evidence off for the sample. See `docs/USAGE.md` section 2.4. With the CPU
+  backend of the shipped images this path is never taken.
 - **The `pyfin` command is installed.** Only `fin` was; every document used
   `pyfin`.
 - **`pyslow5 >= 1.0` is required.** Older versions were allowed by the package
@@ -171,10 +173,14 @@ general rankings.
 - **RNA004**: one small library end to end; see
   [`docs/RNA004_STATUS.md`](docs/RNA004_STATUS.md).
 
-- **A GPU fault, provoked for real** (krill 0.1.7 CUDA build, one RTX 3090:
-  the device reset under a running aligner). The next junction-scoring batch
-  and the next poly(A) batch came back from the CPU, with exactly the values
-  a CPU-only run gives, and later batches stayed on the CPU.
+- **GPU faults, provoked for real** (krill 0.1.7 CUDA build, one RTX 3090: the
+  device reset under a running aligner, twice in one session). Each batch that
+  hit a fault came back from the CPU with exactly the values a CPU-only run
+  gives; every other batch, before and after, ran on the GPU and equalled a
+  fault-free GPU session. With a fault in the middle of the poly(A) pass every
+  read still got its call, the calls equalled a CPU-only run, and the pass was
+  back on the GPU for the next batch. After a third fault the process stopped
+  building GPU aligners.
 
 The comparisons with earlier output were made with one set of library
 versions (krill 0.1.5; two of the whole-genome runs were repeated with krill

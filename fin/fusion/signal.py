@@ -76,7 +76,6 @@ class KrillFusionBackend:
     def __init__(self, signal_path, settings):
         self.signal_path = str(signal_path)
         self.settings = settings
-        self.aligner = None
         self._session = None
         self._read_id = None
         self._records = {}
@@ -92,14 +91,13 @@ class KrillFusionBackend:
         if all(candidate.sequence in self._records for candidate in candidates):
             return [dict(self._records[candidate.sequence], variant_label=candidate.candidate_id)
                     for candidate in candidates]
-        if self.aligner is None:
+        if self._session is None or self._session.aligner is None:
             # the session repeats a call on the CPU when the GPU fails under it
             self._session = KrillSession(
                 krill, self.settings.pore, self.settings.use_gpu,
                 hmm_confidence=False, num_thread=krill_thread_count(),
             )
-            self.aligner, self.gpu = self._session.aligner, self._session.use_gpu
-        if self.aligner is None:
+        if self._session.aligner is None:
             raise RuntimeError("krill aligner unavailable")
         variants, starts = {}, {}
         for candidate in candidates:
@@ -127,7 +125,6 @@ class KrillFusionBackend:
             self.signal_path, {read_id: variants},
             num_thread=krill_thread_count(), start={read_id: starts},
         )
-        self.aligner, self.gpu = self._session.aligner, self._session.use_gpu
         records = output.get(read_id, ())
         by_label = {record.get("variant_label"): record for record in records}
         if len(by_label) == len(records) and set(by_label) == set(variants):

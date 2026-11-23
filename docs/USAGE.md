@@ -177,8 +177,8 @@ Look at `run_summary.json`:
   candidates. These are the only reads the signal is asked about; a read with
   a single best candidate is already decided.
 - `scored_contrasts` -- ties in which **at least two candidates received a
-  valid signal score**. It is counted (`fin/pipeline/assignment.py:644`,
-  `:702`) before the decision margin is applied (`:1199`), so it means "a
+  valid signal score**. It is counted (`fin/pipeline/assignment.py:640`,
+  `:692`) before the decision margin is applied (`:1189`), so it means "a
   junction contrast was scored", not "the assignment changed".
 
 These two counters are about the **junction** scoring only. The poly(A)
@@ -197,7 +197,7 @@ Signal can legitimately abstain, per read, when:
 
 What is **not** abstention: a structure selected on a sufficient score margin
 *without* a verified covered span. Coverage controls whether that structure
-also contributes to the prior (`fin/pipeline/assignment.py:1198`); its absence
+also contributes to the prior (`fin/pipeline/assignment.py:1188`); its absence
 is not a failure to score.
 
 None of these stop the run, and none of them mean your inputs are wrong. What
@@ -259,20 +259,23 @@ not establish that your inputs agree.
 `--no-gpu` forces the CPU path for the EM **and is passed to krill as well**.
 A CUDA-built krill requests the GPU when `krill.built_with_cuda` is true and a
 device is visible, and falls back to CPU if initialisation fails
-(`fin/pipeline/assignment.py:409`, `fin/scoring/krill_aligner.py:107`). So the
+(`fin/pipeline/assignment.py:405`, `fin/scoring/krill_aligner.py:135`). So the
 two accelerations are separate installs but not separate switches.
 
 A GPU can also fail in the middle of a run (a CUDA error, an allocation that
-does not fit). With krill 0.1.7 or later PyFIN logs it, builds a CPU aligner,
-repeats the affected batch there and keeps that interval's remaining signal
-work on the CPU. This covers the junction scoring, the poly(A) estimate and
-the fusion signal check. If the recovery fails, the usual handling of a
-backend failure applies: a junction batch falls back to scoring its reads one
-by one while an aligner is available and its ties abstain otherwise; a failed
-poly(A) batch switches the poly(A) evidence off for the sample. krill's CPU
-and GPU eventalign differ slightly on a few percent of reads, so a run that
-switched is not reproducible read for read. Before 0.1.7 such a fault ended
-the process.
+does not fit). With krill 0.1.7 or later PyFIN logs it, repeats the batch that
+hit the fault on a CPU aligner, and builds a new GPU aligner for the batches
+after it. A device that has failed three times in one process (one worker of
+the run), or on which no aligner can be rebuilt, is given up: that process
+does the rest of its signal work on the CPU, and says so in the log. This
+covers the junction scoring, the poly(A) estimate and the fusion signal check.
+If the recovery fails, the usual handling of a backend failure applies: a
+junction batch falls back to scoring its reads one by one while an aligner is
+available and its ties abstain otherwise; a failed poly(A) batch switches the
+poly(A) evidence off for the sample. krill's CPU and GPU eventalign differ
+slightly on a few percent of reads, so a run in which a batch was repeated on
+the CPU is not reproducible read for read. Before 0.1.7 such a fault ended the
+process.
 
 CuPy concerns the assignment/EM step only; krill needs no CuPy.
 

@@ -384,11 +384,7 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
 
     import krill
 
-    from fin.scoring.krill_aligner import (
-        KrillSession,
-        is_gpu_runtime_failure,
-        krill_thread_count,
-    )
+    from fin.scoring.krill_aligner import KrillSession, krill_thread_count
     from fin.scoring.m2_junction_nll import (
         _mean_nll_in_gset,
         _mean_nll_in_window,
@@ -569,8 +565,8 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
             }
             batch_out = None
             try:
-                # a GPU fault is repeated on the CPU inside the session, which
-                # then stays there for the rest of the interval
+                # a chunk that fails on the GPU is repeated on the CPU inside
+                # the session; the chunks after it go to a new GPU aligner
                 batch_out = session.align_reads_variants(
                     sig_path, chunk_variants, num_thread=num_threads,
                     start={rid: starts[rid] for rid in chunk},
@@ -670,25 +666,19 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
             _record_abstention(stats, rid, ties_by_read.get(i, []), cand_list, "no_backend")
             continue
         for j in per_cidj.values():
-            nll, n_ev = float("nan"), 0
-            for attempt in (0, 1):
-                try:
-                    nll, n_ev = read_cand_mean_nll(
-                        rid, seq, cand_list[j], windows, session.aligner, aligners[j],
-                        sig_path, pore, gset=gset, use_gpu=session.use_gpu,
+            try:
+                # a pair that fails on the GPU is scored again on the CPU
+                nll, n_ev = session.run(
+                    lambda aligner, on_gpu, j=j: read_cand_mean_nll(
+                        rid, seq, cand_list[j], windows, aligner, aligners[j],
+                        sig_path, pore, gset=gset, use_gpu=on_gpu,
                         num_thread=num_threads,
                         reduce="sum" if metric == "summed_llr" else "mean",
-                    )
-                    break
-                except RuntimeError as exc:
-                    if attempt or not is_gpu_runtime_failure(exc):
-                        raise
-                    try:
-                        session.to_cpu(exc)
-                    except RuntimeError:
-                        break
-            if session.aligner is None:
-                break
+                    ))
+            except RuntimeError:
+                if session.aligner is not None:
+                    raise
+                break       # the GPU failed and no CPU aligner could be built
             if n_ev > 0 and np.isfinite(nll):
                 nlls[j] = float(nll)
                 evs[j] = int(n_ev)

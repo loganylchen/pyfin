@@ -381,7 +381,7 @@ def test_the_minimum_read_length_is_the_pores_kmer(monkeypatch):
     assert compute_polya({"r": eight}, "x.blow5", pore="rna004", use_gpu=False) == {}
 
 
-def test_a_gpu_that_fails_mid_run_has_its_batch_repeated_on_the_cpu(monkeypatch, caplog):
+def test_a_gpu_that_fails_mid_run_has_that_batch_repeated_on_the_cpu(monkeypatch, caplog):
     from fin.scoring.polya import compute_polya
 
     fake = _fake_krill(gpu=True, gpu_dies_on_call=1)
@@ -390,6 +390,7 @@ def test_a_gpu_that_fails_mid_run_has_its_batch_repeated_on_the_cpu(monkeypatch,
     with caplog.at_level("WARNING"):
         out = compute_polya(reads, "x.blow5", use_gpu=True, batch=2)
     assert out == {rid: (30.0, "PASS") for rid in reads}      # nothing lost, nothing disabled
-    # batch 0 on the GPU; batch 1 failed there and was repeated on the CPU; batch 2 stays on the CPU
-    assert fake.batches == [(["r0", "r1"], True), (["r2", "r3"], False), (["r4", "r5"], False)]
-    assert "continuing this work on the CPU" in caplog.text
+    # batch 0 on the GPU; batch 1 failed there and was repeated on the CPU; batch 2 is on the GPU again
+    assert fake.batches == [(["r0", "r1"], True), (["r2", "r3"], False), (["r4", "r5"], True)]
+    assert fake.init_attempts == [True, False, True]           # GPU, the CPU for the repeat, a new GPU
+    assert "repeating this batch on the CPU" in caplog.text
