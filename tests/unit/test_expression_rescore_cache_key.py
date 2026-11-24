@@ -132,3 +132,39 @@ def test_regenerating_an_identical_truth_keeps_the_cache(inputs, tmp_path, no_do
     row = score(_job(query, truth, cell))
     assert no_docker == [], "an unchanged truth must not force a recompute"
     assert row["tx_sn"] == 42.0
+
+
+def test_a_truth_is_hashed_once_however_many_cells_compare_against_it(inputs, tmp_path, monkeypatch):
+    """A genome-wide truth is ~540 MB and every tool of every cell of a sample
+    is keyed on it; hashing it per (cell, tool) cost most of a scoring pass."""
+    import expression_rescore
+
+    query, truth = inputs
+    cells = [_cell(tmp_path / str(n), query, truth) for n in range(3)]
+    reads = []
+    real_open = open
+
+    def counting_open(path, *a, **k):
+        if Path(path) == truth:
+            reads.append(path)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", counting_open)
+    rows = [score(_job(query, truth, cell)) for cell in cells]
+    assert [r["tx_sn"] for r in rows] == [42.0] * 3
+    assert len(reads) == 1
+    assert expression_rescore.content_identity(truth) == __import__("hashlib").sha256(truth.read_bytes()).hexdigest()
+
+
+def test_a_truth_rewritten_with_other_bytes_of_the_same_size_is_hashed_again(inputs, tmp_path, no_docker):
+    import os
+
+    query, truth = inputs
+    cell = _cell(tmp_path, query, truth)
+    assert score(_job(query, truth, cell))["tx_sn"] == 42.0          # remembered
+    stamp = truth.stat().st_mtime_ns
+    truth.write_text(truth.read_text().replace("chr1", "chr2"))     # same size, other content
+    os.utime(truth, ns=(stamp + 1_000_000, stamp + 1_000_000))
+    row = score(_job(query, truth, cell))
+    assert len(no_docker) == 1, "the remembered digest of the old bytes must not be reused"
+    assert "tx_sn" not in row

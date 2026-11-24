@@ -1,8 +1,10 @@
 """The campaign's bookkeeping: which cell a marker names, and the report's statistics."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import importlib.util
+import json
 import math
 from pathlib import Path
 
@@ -202,6 +204,78 @@ def test_a_pass_that_fails_keeps_the_previous_table_and_releases_the_lock(tmp_pa
     (camp / "h2h").mkdir()
     (camp / "h2h" / "scores.tsv").write_text("the previous pass\n")
     with pytest.raises(RuntimeError, match="gffcompare died"):
+        scorer.main()
+    assert (camp / "h2h" / "scores.tsv").read_text() == "the previous pass\n"
+    assert not _lock_is_held(camp)
+
+
+def _filtered_bambu(tmp_path, sample, cond, criterion):
+    det = tmp_path / "bench" / "benchmark" / "predictions" / sample / cond
+    det.mkdir(parents=True)
+    (det / "bambu.gtf").write_text("x")
+    (det / "bambu.filter.json").write_text(json.dumps({"criterion": criterion}))
+    return det / "bambu.gtf"
+
+
+def test_the_filtered_bambu_is_scored_as_a_tool_of_its_own(tmp_path, monkeypatch, capsys):
+    queries = []
+
+    def recording(job):
+        queries.append((job[0], job[2], job[4], job[7]))
+        return _fake_score(job)
+
+    scorer, camp, _ = _scorer(tmp_path, monkeypatch, recording)
+    raw = tmp_path / "bench" / "lib1" / "full" / "assembly" / "bambu.gtf"
+    raw.parent.mkdir(parents=True)
+    raw.write_text("x")
+    gtf = _filtered_bambu(tmp_path, "lib1", "full", "fullLengthCounts >= 1")
+    # half a filtered output is not scored: here the GTF without its json
+    (_filtered_bambu(tmp_path, "lib3", "full", "fullLengthCounts >= 1").parent / "bambu.filter.json").unlink()
+    assert scorer.main() == 0
+    cells_dir = camp / "h2h" / "cells"
+    assert sorted(queries) == [
+        ("lib1", "bambu", str(raw), cells_dir / "lib1" / "full" / "bambu"),
+        ("lib1", "bambu_filtered", str(gtf), cells_dir / "lib1" / "full" / "bambu_filtered"),
+        ("lib1", "pyfin", str(camp / "gw" / "lib1" / "full" / "out" / "assembly.gtf"), cells_dir / "lib1" / "full" / "pyfin"),
+        ("lib3", "pyfin", str(camp / "gw" / "lib3" / "full" / "out" / "assembly.gtf"), cells_dir / "lib3" / "full" / "pyfin")]
+    table = list(csv.DictReader(open(camp / "h2h" / "scores.tsv"), delimiter="\t"))
+    assert sorted(r["tool"] for r in table) == ["bambu", "bambu_filtered", "pyfin", "pyfin"]
+    assert any(line.split()[:1] == ["bambu_filtered"] and line.split()[1] == "1"
+               for line in capsys.readouterr().out.splitlines())     # in the wins summary
+
+
+def test_a_filter_record_without_its_gtf_is_not_scored(tmp_path, monkeypatch):
+    queries = []
+
+    def recording(job):
+        queries.append(job[2])
+        return _fake_score(job)
+
+    scorer, _, _ = _scorer(tmp_path, monkeypatch, recording)
+    _filtered_bambu(tmp_path, "lib3", "full", "fullLengthCounts >= 1").unlink()
+    assert scorer.main() == 0
+    assert queries == ["pyfin", "pyfin"]
+
+
+def test_the_report_lists_the_filtered_bambu_beside_the_unfiltered_one():
+    assert report.TOOLS.index("bambu_filtered") == report.TOOLS.index("bambu") + 1
+
+
+def test_a_filter_record_that_is_not_a_json_object_stops_the_pass(tmp_path, monkeypatch):
+    scorer, camp, _ = _scorer(tmp_path, monkeypatch, _fake_score)
+    det = _filtered_bambu(tmp_path, "lib1", "full", "fullLengthCounts >= 1").parent
+    (det / "bambu.filter.json").write_text("[1, 2]")
+    with pytest.raises(SystemExit, match="bambu.filter.json: not a JSON object"):
+        scorer.main()
+    assert not _lock_is_held(camp)
+
+
+def test_a_bambu_filtered_by_another_criterion_stops_the_pass(tmp_path, monkeypatch):
+    scorer, camp, _ = _scorer(tmp_path, monkeypatch, _fake_score)
+    (camp / "h2h").mkdir()
+    (camp / "h2h" / "scores.tsv").write_text("the previous pass\n")
+    _filtered_bambu(tmp_path, "lib3", "full", "totalCounts >= 1")
+    with pytest.raises(SystemExit, match="totalCounts >= 1"):
         scorer.main()
     assert (camp / "h2h" / "scores.tsv").read_text() == "the previous pass\n"
     assert not _lock_is_held(camp)

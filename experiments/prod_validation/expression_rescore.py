@@ -93,6 +93,26 @@ def parse_stats(path: Path):
     return out
 
 
+# sha256 of a file, remembered for as long as the file keeps its path, size and
+# mtime. A genome-wide truth is ~540 MB and every tool of every cell of that
+# sample compares against it: hashing it once per sample instead of once per
+# (cell, tool) is the difference between minutes and an hour per pass. A
+# rewritten truth gets a new mtime and is hashed again.
+_DIGESTS = {}
+
+
+def content_identity(path):
+    st = Path(path).stat()
+    memo = (str(Path(path).resolve()), st.st_size, st.st_mtime_ns)
+    if memo not in _DIGESTS:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        _DIGESTS[memo] = digest.hexdigest()
+    return _DIGESTS[memo]
+
+
 def score(job):
     sample, cond, tool, family, query, truth, n_truth, cell, force = job
     row = dict(sample=sample, cond=cond, tool=tool, family=family,
@@ -116,13 +136,6 @@ def score(job):
     def stat_identity(path):
         st = Path(path).stat()
         return [str(Path(path).resolve()), st.st_size, st.st_mtime_ns]
-
-    def content_identity(path):
-        digest = hashlib.sha256()
-        with open(path, "rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
 
     key_path = cell / "cache_key.json"
     # The query is a tool's output, which nothing here rewrites, so a stat is

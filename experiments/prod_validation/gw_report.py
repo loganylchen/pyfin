@@ -14,6 +14,10 @@ only; computes nothing that the scorer did not already measure. Sections:
   6. library size      Spearman of library size against the Pr gap, per condition
   7. baselines         bambu vs B1 passthrough
 
+`bambu_filtered` is Bambu's own models re-quantified with discovery off and
+kept when they have at least one full-length read (made on the benchmark
+machine); `bambu` is its unfiltered output.
+
 Sn and Pr are reported everywhere F1 is. F1 means are means of per-cell F1,
 never F1 of mean Sn and mean Pr.
 
@@ -37,7 +41,7 @@ import sys
 from pathlib import Path
 
 CAMP = Path("/SSD/logan/dev/pyfin/experiments/prod_validation/_gwcampaign")
-TOOLS = ("pyfin", "stringtie3", "bambu", "isotools", "isoquant", "espresso", "lafite", "talon", "flair")
+TOOLS = ("pyfin", "stringtie3", "bambu", "bambu_filtered", "isotools", "isoquant", "espresso", "lafite", "talon", "flair")
 ORDER = ["full", "p99", "p90", "p80", "p50", "p20", "p10", "p05", "p01", "p00"]
 GROUPS = {
     "注释完整 (full, p99, p90)": {"full", "p99", "p90"},
@@ -152,7 +156,9 @@ def main():
         print(f"| {t} | {sum(1 for x in py.values() if t in x)} |")
 
     print("\n## 2. 总体(同格配对,每格平均)\n")
-    print("最后一列是文库等权的 ΔF1:先在每个文库内平均,再对文库平均。\n")
+    print("最后一列是文库等权的 ΔF1:先在每个文库内平均,再对文库平均。"
+          "bambu 是它的原始输出(列出所有注释转录本,不论是否表达);bambu_filtered 是把 bambu 的模型"
+          "关掉 discovery 重新定量后,只保留至少有一条全长 read 的(fullLengthCounts >= 1)。\n")
     print("| 对手 | 格数 | 对手 Sn | 对手 Pr | 对手 F1 | pyfin Sn | pyfin Pr | pyfin F1 | ΔF1 | pyfin 领先 | ΔF1 文库等权 |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for t in TOOLS[1:]:

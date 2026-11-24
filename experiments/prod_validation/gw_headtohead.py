@@ -15,6 +15,7 @@ never collide with the chr1/19/21 ladder.
 import argparse
 import collections
 import csv
+import json
 import os
 import sys
 from pathlib import Path
@@ -31,6 +32,13 @@ MASTER = Path("/SSD/logan/dev/pyfin/experiments/prod_validation/_gencodegrid/_re
 # flair_work/flair.isoforms.gtf in all 44 cells that have it.
 COMPETITORS = ("stringtie3", "bambu", "isotools", "isoquant", "espresso",
                "lafite", "talon", "flair")
+# Bambu's own GTF lists every annotated transcript, expressed or not. The
+# benchmark machine re-quantified those models (discovery off) and kept the
+# ones with at least one full-length read; that filtered GTF is scored as a
+# tool of its own, beside the unfiltered one, and only under this criterion.
+# It lives in BENCH/benchmark/predictions/<sample>/<cond>/.
+BAMBU_FILTER_CRITERION = "fullLengthCounts >= 1"
+SCORED = COMPETITORS + ("bambu_filtered",)
 
 
 def main():
@@ -83,6 +91,15 @@ def _score(cells, h2h, force):
             src = BENCH / sample / cond / "assembly" / f"{tool}.gtf"
             if src.exists():
                 queries[tool] = src
+        det = BENCH / "benchmark" / "predictions" / sample / cond
+        if (det / "bambu.gtf").exists() and (det / "bambu.filter.json").exists():
+            try:
+                criterion = json.loads((det / "bambu.filter.json").read_text()).get("criterion")
+            except (ValueError, AttributeError) as exc:
+                raise SystemExit(f"{det / 'bambu.filter.json'}: not a JSON object ({exc})") from exc
+            if criterion != BAMBU_FILTER_CRITERION:
+                raise SystemExit(f"{det}: filtered with {criterion!r}, expected {BAMBU_FILTER_CRITERION!r}")
+            queries["bambu_filtered"] = det / "bambu.gtf"
         for tool, query in queries.items():
             r = score((sample, cond, tool, "gw", str(query), str(truth), n_truth,
                        h2h / "cells" / sample / cond / tool, force))
@@ -102,12 +119,12 @@ def _score(cells, h2h, force):
     for r in rows:
         if str(r.get("status", "")).startswith("ok"):
             by_cell[(r["idx"], r["sample"], r["cond"])][r["tool"]] = r
-    print(f"{'cell':44s} {'tool':11s} {'Sn':>6s} {'Pr':>6s} {'F1':>6s} {'n_query':>8s} {'truth':>6s}")
+    print(f"{'cell':44s} {'tool':14s} {'Sn':>6s} {'Pr':>6s} {'F1':>6s} {'n_query':>8s} {'truth':>6s}")
     wins = collections.defaultdict(lambda: [0, 0])
     for (idx, sample, cond), tools in sorted(by_cell.items()):
         p = tools.get("pyfin")
         label = f"{idx:2d} {sample.replace('SGNex_', '').replace('_directRNA_', ' ')}/{cond}"
-        for tool in ("pyfin",) + COMPETITORS:
+        for tool in ("pyfin",) + SCORED:
             r = tools.get(tool)
             if r is None:
                 continue
@@ -117,13 +134,13 @@ def _score(cells, h2h, force):
                 if float(p["tx_f1"]) > float(r["tx_f1"]):
                     wins[tool][0] += 1
                 mark = f"  dF1 {float(p['tx_f1']) - float(r['tx_f1']):+6.2f}"
-            print(f"{label if tool == 'pyfin' else '':44s} {tool:11s} {float(r['tx_sn']):6.2f} "
+            print(f"{label if tool == 'pyfin' else '':44s} {tool:14s} {float(r['tx_sn']):6.2f} "
                   f"{float(r['tx_pr']):6.2f} {float(r['tx_f1']):6.2f} {r.get('n_query', ''):>8} "
                   f"{r['truth_transcripts']:>6}{mark}")
         print()
-    print(f"{'tool':11s} {'cells':>5s} {'pyfin wins (F1)':>16s}")
+    print(f"{'tool':14s} {'cells':>5s} {'pyfin wins (F1)':>16s}")
     for tool, (w, n) in sorted(wins.items()):
-        print(f"{tool:11s} {n:5d} {f'{w}/{n}':>16s}")
+        print(f"{tool:14s} {n:5d} {f'{w}/{n}':>16s}")
     print(f"\nwritten: {out}")
     return 0
 
