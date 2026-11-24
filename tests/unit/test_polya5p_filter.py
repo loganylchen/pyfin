@@ -239,7 +239,8 @@ READ = "ACGUACGUACGU"      # long enough for either pore's k-mer
 
 
 def _fake_krill(*, init_raises_gpu=False, init_raises_all=False, align_raises=False,
-                fail_on_call=None, results=None, gpu=False, gpu_dies_on_call=None, kmer_center=2):
+                fail_on_call=None, results=None, gpu=False, gpu_dies_on_call=None, kmer_center=2,
+                bad_signal=()):
     """Build a fake ``krill`` module with controllable failure modes.
 
     ``fail_on_call`` (0-indexed) raises only on that align call, letting earlier
@@ -277,6 +278,9 @@ def _fake_krill(*, init_raises_gpu=False, init_raises_all=False, align_raises=Fa
             raise RuntimeError("GPU runtime failure during align(); no results")
         if align_raises or call == fail_on_call:
             raise RuntimeError("bad signal")
+        for n, rid in enumerate(reads_variants):
+            if rid in bad_signal:
+                raise ValueError(f"read {n}: signal is empty")
         for n, variants in enumerate(reads_variants.values()):
             for seq in variants.values():
                 if len(seq) < 2 * kmer_center + 1 or set(seq) - set("ACGTUacgtu"):
@@ -394,3 +398,16 @@ def test_a_gpu_that_fails_mid_run_has_that_batch_repeated_on_the_cpu(monkeypatch
     assert fake.batches == [(["r0", "r1"], True), (["r2", "r3"], False), (["r4", "r5"], True)]
     assert fake.init_attempts == [True, False, True]           # GPU, the CPU for the repeat, a new GPU
     assert "repeating this batch on the CPU" in caplog.text
+
+
+def test_a_read_whose_signal_krill_rejects_does_not_cost_the_others_their_calls(monkeypatch, caplog):
+    from fin.scoring.polya import compute_polya
+
+    fake = _fake_krill(bad_signal={"r3"})
+    monkeypatch.setitem(sys.modules, "krill", fake)
+    reads = {f"r{k}": READ for k in range(6)}
+    with caplog.at_level("WARNING", logger="fin.scoring.polya"):
+        out = compute_polya(reads, "x.blow5", use_gpu=False, batch=4)
+    # before: the batch holding r3 raised, and the whole sample lost its calls
+    assert out == {rid: (30.0, "PASS") for rid in reads if rid != "r3"}
+    assert "rejected the signal of 1 read" in caplog.text

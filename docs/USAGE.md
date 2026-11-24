@@ -177,8 +177,8 @@ Look at `run_summary.json`:
   candidates. These are the only reads the signal is asked about; a read with
   a single best candidate is already decided.
 - `scored_contrasts` -- ties in which **at least two candidates received a
-  valid signal score**. It is counted (`fin/pipeline/assignment.py:647`,
-  `:699`) before the decision margin is applied (`:1196`), so it means "a
+  valid signal score**. It is counted (`fin/pipeline/assignment.py:661`,
+  `:713`) before the decision margin is applied (`:1215`), so it means "a
   junction contrast was scored", not "the assignment changed".
 
 These two counters are about the **junction** scoring only. The poly(A)
@@ -197,7 +197,7 @@ Signal can legitimately abstain, per read, when:
 
 What is **not** abstention: a structure selected on a sufficient score margin
 *without* a verified covered span. Coverage controls whether that structure
-also contributes to the prior (`fin/pipeline/assignment.py:1195`); its absence
+also contributes to the prior (`fin/pipeline/assignment.py:1213`); its absence
 is not a failure to score.
 
 None of these stop the run, and none of them mean your inputs are wrong. What
@@ -259,7 +259,7 @@ not establish that your inputs agree.
 `--no-gpu` forces the CPU path for the EM **and is passed to krill as well**.
 A CUDA-built krill requests the GPU when `krill.built_with_cuda` is true and a
 device is visible, and falls back to CPU if initialisation fails
-(`fin/pipeline/assignment.py:410`, `fin/scoring/krill_aligner.py:135`). So the
+(`fin/pipeline/assignment.py:410`, `fin/scoring/krill_aligner.py:144`). So the
 two accelerations are separate installs but not separate switches.
 
 With a CUDA build of krill, each process that scores junctions builds one

@@ -556,6 +556,7 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
     # the per-read singular path. Both use the configured mean/summed reducer.
     rid_to_i = {rid: i for i, rid in enumerate(kept_read_ids)}
     n_refined = 0
+    n_rejected_by_backend = 0
     use_batch = hasattr(krill, "align_reads_variants")
     fallback_rids: List[str] = []
     if not use_batch:
@@ -570,11 +571,13 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
                 }
                 for rid in chunk
             }
-            batch_out = None
+            batch_out, rejected = None, []
             try:
                 # a chunk that fails on the GPU is repeated on the CPU inside
-                # the session; the chunks after it go to a new GPU aligner
-                batch_out = session.align_reads_variants(
+                # the session; the chunks after it go to a new GPU aligner. A
+                # read whose signal krill rejects is split out of the chunk and
+                # abstains; the rest keep their batch results.
+                batch_out, rejected = session.align_reads_variants_keeping_the_rest(
                     sig_path, chunk_variants, num_thread=num_threads,
                     start={rid: starts[rid] for rid in chunk},
                 )
@@ -587,7 +590,18 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
             if batch_out is None:
                 fallback_rids.extend(chunk)
                 continue
+            for rid in rejected:
+                i_rejected = rid_to_i.get(rid)
+                _record_abstention(
+                    stats, rid,
+                    ties_by_read.get(i_rejected, []) if i_rejected is not None else [],
+                    cand_list, "rejected_by_backend",
+                )
+            n_rejected_by_backend += len(rejected)
+            rejected = set(rejected)
             for rid in chunk:
+                if rid in rejected:
+                    continue
                 if rid not in batch_out:
                     i_missing = rid_to_i.get(rid)
                     _record_abstention(
@@ -705,6 +719,11 @@ def tie_nll(config, kept_read_ids, read_seqs, cand_list, aligners, raw):
     # Per-read fallback path does not expose eventalign positions, so the
     # coverage map is left empty here, so fallback contrasts never seed the
     # covered-read redistribution prior.
+    if n_rejected_by_backend:
+        logger.warning(
+            "M2 abstained on %d tied read(s) whose signal krill rejected (for "
+            "instance an empty signal)", n_rejected_by_backend,
+        )
     _log_contrast_stats(metric, stats, config)
     return nlls_by_read, ties_by_read, n_ties, n_refined, cover_by_read
 

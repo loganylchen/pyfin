@@ -115,9 +115,10 @@ class _Backend:
     """A fake krill that checks every payload against the oracle."""
 
     def __init__(self, *, fail_call=None, none_call=None, drop_read=None, shuffle=False,
-                 batch_api=True, gpu_fail_call=None):
+                 batch_api=True, gpu_fail_call=None, bad_signal=()):
         self.calls, self.starts, self.singular, self.aligners = [], [], [], []
         self.fail_call, self.none_call, self.gpu_fail_call = fail_call, none_call, gpu_fail_call
+        self.bad_signal = set(bad_signal)
         self.drop_read, self.shuffle = drop_read, shuffle
         self.module = types.ModuleType("krill")
         if batch_api:
@@ -140,6 +141,12 @@ class _Backend:
             raise RuntimeError("GPU runtime failure during align(); no results")
         if index == self.fail_call:
             raise RuntimeError("simulated krill failure")
+        position = 0                                # krill numbers the flattened entries
+        for rid, variants in reads_variants.items():
+            for _label in variants:
+                if rid in self.bad_signal:          # krill names the entry and fails the call
+                    raise ValueError(f"read {position}: signal is empty")
+                position += 1
         if index == self.none_call:
             return None
         rids = [rid for rid in reads_variants if rid != self.drop_read]
@@ -498,6 +505,32 @@ def test_a_failed_chunk_keeps_coverage_elsewhere_and_never_seeds_the_prior(monke
     for k in range(N_READS):
         if k != 2:
             assert np.array_equal(quant.d_tx[k], whole.d_tx[k])
+
+
+def test_a_read_whose_signal_krill_rejects_abstains_alone_and_the_chunk_keeps_its_coverage(monkeypatch):
+    whole, _ = _assign(monkeypatch, WHOLE)
+    quant, backend = _assign(monkeypatch, 5, bad_signal={"r02"})
+    # before, the chunk holding r02 went to one-by-one scoring and its other
+    # reads lost their coverage, which changed how the prior split the ambiguous ones
+    assert backend.singular == []
+    assert quant.cover_by_read == {k: v for k, v in whole.cover_by_read.items() if k != 2}
+    assert 2 in whole.cover_by_read and 2 not in quant.cover_by_read   # r02 abstains ...
+    for k in range(N_READS):
+        if k != 2:
+            assert np.array_equal(quant.d_tx[k], whole.d_tx[k])   # ... and nothing else moves
+
+
+def test_a_rejected_read_is_recorded_once_as_rejected(monkeypatch):
+    whole, _ = _tie_nll(monkeypatch, WHOLE)
+    reasons = []
+    real = assignment._record_abstention
+    monkeypatch.setattr(assignment, "_record_abstention",
+                        lambda stats, rid, *a: (reasons.append((rid, a[-1])), real(stats, rid, *a)))
+    (nlls, ties, n_ties, n_refined, _cover), backend = _tie_nll(monkeypatch, 5, bad_signal={"r02"})
+    assert [r for r in reasons if r[0] == "r02"] == [("r02", "rejected_by_backend")]
+    assert 2 not in nlls and (ties, n_ties) == (whole[1], whole[2])
+    assert n_refined == whole[3] - (1 if 2 in whole[0] else 0)
+    assert {k: v for k, v in nlls.items()} == {k: v for k, v in whole[0].items() if k != 2}
 
 
 def test_a_read_missing_from_one_chunk_abstains_alone(monkeypatch):

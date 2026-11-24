@@ -30,16 +30,27 @@ checked is under "Verification" below; what it does not cover is said there.
   `m2_batch_pairs` (2000) read-candidate pairs. If a call to the backend fails,
   only the reads of that chunk fall back to one-by-one scoring; before, the
   whole interval did.
-- **One unalignable read no longer costs a sample its poly(A) evidence.** The
-  signal backend rejects a whole batch when one sequence in it has a base
-  other than A/C/G/T/U or is shorter than the pore's k-mer (5 nt on RNA002,
-  9 on RNA004), and a rejected batch switched the poly(A) evidence off for
-  every read of the sample. Such reads are now left out before batching, and
-  counted in a warning; they have no poly(A) call, like a read without
-  signal. (Where the polyA+5' filter is switched on -- it is off in the
-  default profile -- a sample that used to pass it untouched because of one
-  such read is now filtered.) The junction scoring already skipped candidates
-  with other bases; it now also skips those shorter than the k-mer.
+- **One unalignable read no longer costs a sample its poly(A) evidence, or its
+  neighbours their junction scores.** The signal backend rejects a whole call
+  when one read in it has a value it cannot take: a sequence with a base other
+  than A/C/G/T/U or shorter than the pore's k-mer (5 nt on RNA002, 9 on
+  RNA004), or a signal it cannot use (empty, a non-positive range or sampling
+  rate). A rejected call switched the poly(A) evidence off for every read of
+  the sample, and sent a whole chunk of the junction scoring to one-by-one
+  scoring, which with the coverage gate (on by default) changes the outcome of
+  the chunk's other reads. Sequences the backend would reject are now left out
+  before batching: for the poly(A) estimate that is the read's own sequence,
+  for the junction scoring the candidate slices it is compared with, so one
+  can be affected without the other. A read whose signal is rejected is found
+  by halving the call until it stands alone, and left out of both; every other
+  read keeps the result of a batch call. A read left out has no poly(A) call,
+  or, if it was tied, abstains on the signal; both are counted in a warning.
+  On the bundled locus with one read's signal range set to 0, the previous
+  code lost all 91 poly(A) calls and changed the junction records of three
+  other tied reads; the new code loses that one read's evidence and nothing
+  else. (Where the polyA+5' filter is switched on -- it is off in the default
+  profile -- a sample that used to pass it untouched because of one such read
+  is now filtered.)
 - **A GPU fault during a run costs one batch a detour through the CPU** (CUDA
   build of krill 0.1.7 or later; junction scoring, poly(A) estimation and the
   fusion signal check). The batch that hit the fault is repeated on a CPU
@@ -119,12 +130,15 @@ checked is under "Verification" below; what it does not cover is said there.
   PyFIN could not start in a directory it could not write to. PyFIN now logs
   to the console only. Redirect it to keep a log
   (`pyfin ... > run.log 2>&1`).
-- **krill 0.1.7** is the signal backend the images, CI and the install
+- **krill 0.1.8** is the signal backend the images, CI and the install
   instructions pin. The benchmark was produced with 0.1.5. The two
-  whole-genome runs repeated with 0.1.6 and again with 0.1.7 gave the same
-  assembly, and the rest were not repeated. 0.1.6 adds the RNA004 poly(A)
-  model; 0.1.7 reports a GPU fault instead of ending the process and sizes
-  its automatic thread count from the CPUs the process may use.
+  whole-genome runs repeated with 0.1.6, 0.1.7 and 0.1.8 gave the same
+  assembly each time, and the rest were not repeated. 0.1.6 adds the RNA004
+  poly(A) model; 0.1.7 reports a GPU fault instead of ending the process and
+  sizes its automatic thread count from the CPUs the process may use; 0.1.8
+  frees a failed GPU aligner's memory at the moment of the failure. 0.1.8 and
+  0.1.7 return identical values in every output field on 241 reads of both
+  chemistries.
 - Python 3.10 or newer, on Linux x86-64: the signal backend ships wheels for
   CPython 3.10 to 3.12 only.
 - The package is pure Python. `setup.py` no longer builds a CUDA extension;
@@ -175,15 +189,16 @@ general rankings.
   compared on these runs. Three of them were run again with chunks forced
   down to 64 pairs: the same.
 - **A clean installation.** In fresh `python:3.10-slim`, `3.11-slim` and
-  `3.12-slim` containers, with krill 0.1.7: the package and its dependencies
+  `3.12-slim` containers, with krill 0.1.8: the package and its dependencies
   install, the test suite passes, the wheel builds, and
   `scripts/smoke_test.sh` passes. The CPU image builds and passes the same
   smoke test; the GPU image was not built for this check.
 - **RNA004**: one small library end to end; see
   [`docs/RNA004_STATUS.md`](docs/RNA004_STATUS.md).
 
-- **GPU faults, provoked for real** (krill 0.1.7 CUDA build, one RTX 3090: the
-  device reset under a running aligner, twice in one session). Each batch that
+- **GPU faults, provoked for real** (the krill 0.1.7 and the 0.1.8 CUDA build,
+  one run each on one RTX 3090: the device reset under a running aligner,
+  twice in one session). Each batch that
   hit a fault came back from the CPU with exactly the values a CPU-only run
   gives; every other batch, before and after, ran on the GPU and equalled a
   fault-free GPU session. With a fault in the middle of the poly(A) pass every
@@ -193,7 +208,7 @@ general rankings.
 
 The comparisons with earlier output were made with one set of library
 versions (krill 0.1.5; two of the whole-genome runs were repeated with krill
-0.1.6 and with 0.1.7 and did not change), and in none of them did a batch
+0.1.6, 0.1.7 and 0.1.8 and did not change), and in none of them did a batch
 call to the signal backend fail. They therefore do not cover the path in
 which a failed batch call sends its reads to one-by-one scoring, nor a whole
 run on a CUDA build of the backend.

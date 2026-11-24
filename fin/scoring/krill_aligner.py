@@ -59,6 +59,15 @@ def is_gpu_runtime_failure(exc: BaseException) -> bool:
     return isinstance(exc, RuntimeError) and GPU_RUNTIME_FAILURE in str(exc)
 
 
+# How krill words a value it rejects in one read of a call ("read 3: signal is
+# empty"). The whole call fails with it, every other read included.
+_PER_READ_REJECTION = re.compile(r"^read \d+: ")
+
+
+def is_per_read_rejection(exc: BaseException) -> bool:
+    return isinstance(exc, ValueError) and _PER_READ_REJECTION.match(str(exc)) is not None
+
+
 # GPU runtime failures seen by this process, per CUDA device. One fault costs
 # one batch a detour through the CPU; a device that keeps failing is given up
 # for the rest of the process, so that thousands of intervals do not each
@@ -249,9 +258,11 @@ class KrillSession:
                 raise
             failure = exc
         # Outside the handler on purpose, and without tracebacks: their frames
-        # hold the failed aligner. It has to be gone before a new GPU aligner
-        # is built -- it still holds its share of the device memory, and
-        # destroying it after its replacement exists can break the replacement.
+        # hold the failed aligner. With krill 0.1.7 it has to be gone before a
+        # new GPU aligner is built -- it still holds its share of the device
+        # memory, and destroying it after its replacement exists can break the
+        # replacement. krill 0.1.8 releases that memory at the moment of the
+        # failure; releasing the object early costs nothing there.
         _drop_tracebacks(failure)
         return self._repeat_on_cpu(call, failure)
 
@@ -297,6 +308,42 @@ class KrillSession:
     def align_reads_variants(self, signal_path, reads_variants, **call_kwargs):
         return self.run(lambda aligner, use_gpu: self.krill.align_reads_variants(
             signal_path, reads_variants, pore=self.pore, use_gpu=use_gpu, aligner=aligner, **call_kwargs))
+
+    def align_reads_variants_keeping_the_rest(self, signal_path, reads_variants, **call_kwargs):
+        """``align_reads_variants`` that leaves out the reads krill rejects.
+
+        krill fails a whole call when one read in it has a value it cannot take
+        -- an empty signal, a non-positive range or sampling rate, a sequence
+        shorter than the k-mer -- and names that read's position in the error.
+        The batch is then split in halves and each half aligned again, down to
+        the single read that is rejected; every other read keeps its result
+        from a batch call. A sample with no such read pays nothing.
+
+        Returns ``(results, rejected_read_ids)``. Any other exception is the
+        caller's, as with ``align_reads_variants``.
+        """
+        rejected: list = []
+        start = call_kwargs.pop("start", None)
+
+        def align(items):
+            kwargs = dict(call_kwargs)
+            if start is not None:
+                kwargs["start"] = {rid: start[rid] for rid, _ in items if rid in start}
+            try:
+                return self.align_reads_variants(signal_path, dict(items), **kwargs)
+            except ValueError as exc:
+                if not is_per_read_rejection(exc):
+                    raise
+                if len(items) == 1:
+                    rejected.append(items[0][0])
+                    return {}
+                half = len(items) // 2
+                out = dict(align(items[:half]))
+                out.update(align(items[half:]))
+                return out
+
+        items = list(reads_variants.items())
+        return (align(items) if items else {}), rejected
 
     def align_read_variants(self, signal_path, read_id, sequences, **call_kwargs):
         return self.run(lambda aligner, use_gpu: self.krill.align_read_variants(

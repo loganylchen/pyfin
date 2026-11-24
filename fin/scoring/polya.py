@@ -42,10 +42,13 @@ def compute_polya(
     without a usable GPU, krill is retried once on CPU so the filter still runs,
     and a GPU that fails part-way has its batch repeated on the CPU.
 
-    krill rejects a whole batch for one sequence it cannot take (a base other
-    than A/C/G/T/U, or fewer bases than the pore's k-mer). Such reads are left
-    out before batching and get no call, like a read without signal; one of
-    them must not cost every other read of the sample its poly(A) evidence.
+    krill rejects a whole batch for one read it cannot take. Sequences it
+    would reject (a base other than A/C/G/T/U, fewer bases than the pore's
+    k-mer) are left out before batching; a read whose signal it rejects (an
+    empty signal, a non-positive range) is found by splitting the batch and
+    left out then. Either way that read gets no call, like a read without
+    signal; one of them must not cost every other read of the sample its
+    poly(A) evidence.
     """
     try:
         import krill
@@ -70,11 +73,14 @@ def compute_polya(
             n_all - len(items), n_all, kmer_size,
         )
 
+    n_rejected = 0
     for i in range(0, len(items), batch):
         chunk = items[i : i + batch]
         reads_variants = {rid: {"self": seq} for rid, seq in chunk}
         try:
-            results = session.align_reads_variants(signal_path, reads_variants)
+            results, rejected = session.align_reads_variants_keeping_the_rest(
+                signal_path, reads_variants)
+            n_rejected += len(rejected)
         except Exception as exc:  # bad signal file / per-batch krill error
             # A partial failure is unrecoverable: reads in the failed batch
             # would be indistinguishable from reads with no polyA support, so
@@ -93,6 +99,11 @@ def compute_polya(
             out[rid] = (r.get("polya_length"), r.get("polya_qc"))
         logger.debug(
             "krill polyA: %d/%d reads", min(i + batch, len(items)), len(items)
+        )
+    if n_rejected:
+        logger.warning(
+            "polyA: krill rejected the signal of %d read(s) (for instance an empty "
+            "signal); they get no poly(A) call", n_rejected,
         )
     return out
 

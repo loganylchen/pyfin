@@ -14,7 +14,7 @@ pyfin --bam sample.bam --genome genome.fa --signal sample.blow5 \
 ```
 
 RNA004 needs krill 0.1.6 or later (see "Poly(A) estimation" below). The
-images and the install instructions pin 0.1.7; an older
+images and the install instructions pin 0.1.8; an older
 installation is upgraded with:
 
 ```bash
@@ -65,14 +65,15 @@ RNA002.
   estimate for thirty-nine (thirty-six passing its own quality flag), where
   0.1.5 returned none. Whether those lengths are accurate was not checked
   here.
-- **krill 0.1.6 and 0.1.7 against 0.1.5 on RNA002.** Each gives the same
-  assembly as 0.1.5 on two whole-genome benchmark runs (one H9 library, with
-  the full annotation and with none) and the same `assembly.gtf` and
-  `scores.tsv` on three loci of another run. 0.1.7 and 0.1.6 return identical
-  values in every output field on 91 RNA002 and 150 RNA004 reads, in eight
-  configurations each, and the same assembly on the RNA004 run below. The
-  benchmark was run with 0.1.5 and its other runs have not been repeated; the
-  Docker images, CI and the install instructions use 0.1.7.
+- **krill 0.1.6, 0.1.7 and 0.1.8 against 0.1.5 on RNA002.** Each gives the
+  same assembly as 0.1.5 on two whole-genome benchmark runs (one H9 library,
+  with the full annotation and with none). 0.1.6 and 0.1.7 also give the same
+  `assembly.gtf` and `scores.tsv` on three loci of another run; 0.1.8 was not
+  run on those loci. 0.1.6, 0.1.7 and 0.1.8 return identical values in every
+  output field on 91 RNA002 and 150 RNA004 reads, in eight configurations
+  each, and the same assembly on the RNA004 run below.
+  The benchmark was run with 0.1.5 and its other runs have not been repeated;
+  the Docker images, CI and the install instructions use 0.1.8.
 - **One end-to-end run on real RNA004 data.** 3,939 reads of a HeLa native
   RNA004 library (4,013 sequenced), aligned to GRCh38, with GENCODE v44 and
   `--pore auto`. The run completes in about five minutes on four workers

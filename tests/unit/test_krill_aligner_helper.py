@@ -201,7 +201,7 @@ class _GpuKrill:
             raise RuntimeError("GPU runtime failure during align(); no results")
         return f"{kind}:{payload}:{'gpu' if aligner.use_gpu else 'cpu'}"
 
-    # krill's own signatures (0.1.5 to 0.1.7): a keyword PyFIN misspells is a TypeError here
+    # krill's own signatures (0.1.5 to 0.1.8): a keyword PyFIN misspells is a TypeError here
     def align_reads_variants(self, blow5_path, reads_variants, pore="rna004", use_gpu=None,
                              num_thread=0, cuda_dev_id=0, aligner=None, start=None, batch_size=0):
         extra = {k: v for k, v in (("num_thread", num_thread), ("start", start)) if v}
@@ -452,3 +452,135 @@ def test_no_share_is_requested_from_a_backend_that_cannot_take_one():
     cpu_only = _WithMemFrac()
     cpu_only.built_with_cuda = False
     assert ka.gpu_memory_share(cpu_only, 4) == {}                          # nothing to share
+
+
+# --------------------------------------------------------------------------
+# a read krill rejects must not take the rest of its batch with it
+# --------------------------------------------------------------------------
+class _RejectsSomeReads(_GpuKrill):
+    """krill validates a whole call: one read with an empty signal fails all of it."""
+
+    built_with_cuda = False
+
+    def __init__(self, bad=(), message="signal is empty"):
+        super().__init__()
+        self.bad, self.message, self.batches, self.kwargs = set(bad), message, [], []
+
+    def gpu_device_count(self):
+        return -1
+
+    def align_reads_variants(self, blow5_path, reads_variants, pore="rna004", use_gpu=None,
+                             num_thread=0, cuda_dev_id=0, aligner=None, start=None, batch_size=0):
+        self.kwargs.append({"num_thread": num_thread})
+        self.batches.append((list(reads_variants), dict(start) if start else None))
+        position = 0                 # krill numbers the flattened (read, candidate) entries
+        for rid, variants in reads_variants.items():
+            for label in variants:
+                if rid in self.bad or (rid, label) in self.bad:
+                    raise ValueError(f"read {position}: {self.message}")
+                position += 1
+        return {rid: [{"variant_label": label, "status": 0} for label in v]
+                for rid, v in reads_variants.items()}
+
+
+def test_a_rejected_read_is_split_out_and_the_rest_keep_their_batch_results(caplog):
+    krill = _RejectsSomeReads(bad={"r2", "r5"})
+    session = ka.KrillSession(krill, "rna002", False)
+    reads = {f"r{k}": {"a": "ACGTACGT"} for k in range(8)}
+    out, rejected = session.align_reads_variants_keeping_the_rest(
+        "s", reads, start={rid: {"a": k} for k, rid in enumerate(reads)})
+    assert sorted(rejected) == ["r2", "r5"]
+    assert list(out) == [f"r{k}" for k in range(8) if k not in (2, 5)]     # input order kept
+    # every call carried exactly the start offsets of its own reads
+    assert all(start == {rid: {"a": int(rid[1:])} for rid in rids} for rids, start in krill.batches)
+    # every read that came back was aligned in a call with no rejected read in it
+    clean_calls = [set(rids) for rids, _ in krill.batches if not set(rids) & {"r2", "r5"}]
+    assert set().union(*clean_calls) == set(out)
+
+
+def test_the_batch_is_halved_not_retried_read_by_read():
+    krill = _RejectsSomeReads(bad={"r17", "r40"})
+    reads = {f"r{k}": {"a": "ACGTACGT"} for k in range(64)}
+    out, rejected = ka.KrillSession(krill, "rna002", False).align_reads_variants_keeping_the_rest("s", reads)
+    assert sorted(rejected) == ["r17", "r40"] and len(out) == 62
+    # halving finds two bad reads among 64 in about 2 * 2 * log2(64) calls; read by read takes 65
+    assert len(krill.batches) <= 30
+
+
+def test_a_batch_without_rejected_reads_is_one_call():
+    krill = _RejectsSomeReads()
+    session = ka.KrillSession(krill, "rna002", False)
+    out, rejected = session.align_reads_variants_keeping_the_rest("s", {"a": {"x": "ACGTA"}, "b": {"x": "ACGTA"}})
+    assert rejected == [] and list(out) == ["a", "b"] and len(krill.batches) == 1
+    assert session.align_reads_variants_keeping_the_rest("s", {}) == ({}, [])
+
+
+def test_every_read_rejected_is_reported_not_raised():
+    krill = _RejectsSomeReads(bad={"a", "b", "c"})
+    out, rejected = ka.KrillSession(krill, "rna002", False).align_reads_variants_keeping_the_rest(
+        "s", {rid: {"x": "ACGTA"} for rid in "abc"})
+    assert out == {} and sorted(rejected) == ["a", "b", "c"]
+
+
+def test_an_error_that_names_no_read_is_not_split_but_raised():
+    import pytest
+
+    krill = _RejectsSomeReads(bad={"r1"})
+    krill.align_reads_variants_orig = krill.align_reads_variants
+
+    def broken(*a, **k):
+        krill.batches.append(None)
+        raise ValueError("cuda_mem_frac must be in (0, 1)")
+
+    krill.align_reads_variants = broken
+    with pytest.raises(ValueError, match="cuda_mem_frac"):
+        ka.KrillSession(krill, "rna002", False).align_reads_variants_keeping_the_rest(
+            "s", {f"r{k}": {"x": "ACGTA"} for k in range(4)})
+    assert len(krill.batches) == 1                    # no bisection on a call-level error
+
+
+def test_krills_wording_of_a_per_read_rejection_is_recognised():
+    assert ka.is_per_read_rejection(ValueError("read 3: signal is empty"))
+    assert ka.is_per_read_rejection(ValueError("read 0: sequence contains unsupported base 'N'"))
+    assert not ka.is_per_read_rejection(ValueError("signal is empty"))
+    assert not ka.is_per_read_rejection(RuntimeError("read 3: signal is empty"))
+    assert not ka.is_per_read_rejection(ValueError("thread 3: x"))
+
+
+def test_the_reported_position_is_not_taken_for_a_read_index():
+    # krill counts (read, candidate) entries; with unequal candidate counts the number in
+    # its message is not the index of the read, so the read is found by splitting instead
+    # r2's third candidate is entry 5 of the flattened call: taken as a read index, it is r5
+    krill = _RejectsSomeReads(bad={("r2", "c2")})
+    reads = {f"r{k}": {f"c{j}": "ACGTACGT" for j in range(k % 3 + 1)} for k in range(6)}
+    out, rejected = ka.KrillSession(krill, "rna002", False).align_reads_variants_keeping_the_rest(
+        "s", reads, start={"r1": {"c0": 4}}, num_thread=2)
+    assert rejected == ["r2"] and list(out) == ["r0", "r1", "r3", "r4", "r5"]
+    # a partial start mapping stays partial; the other keywords are passed on unchanged
+    assert all(start in (None, {}) or start == {"r1": {"c0": 4}} for _, start in krill.batches)
+    assert all(kwargs.get("num_thread") == 2 for kwargs in krill.kwargs)
+
+
+def test_a_gpu_fault_inside_a_half_is_recovered_and_the_split_goes_on():
+    class _Both(_RejectsSomeReads):
+        built_with_cuda = True
+
+        def gpu_device_count(self):
+            return 1
+
+    krill = _Both(bad={"r1"})
+    calls = []
+    real = krill.align_reads_variants
+
+    def fault_on_second(*args, aligner=None, use_gpu=None, **kwargs):
+        calls.append(use_gpu)
+        if len(calls) == 2 and use_gpu:
+            raise RuntimeError("GPU runtime failure during align(); no results")
+        return real(*args, aligner=aligner, use_gpu=use_gpu, **kwargs)
+
+    krill.align_reads_variants = fault_on_second
+    session = ka.KrillSession(krill, "rna002", True)
+    out, rejected = session.align_reads_variants_keeping_the_rest("s", {f"r{k}": {"a": "ACGTA"} for k in range(4)})
+    assert rejected == ["r1"] and list(out) == ["r0", "r2", "r3"]
+    assert calls[1:3] == [True, False]           # the half that hit the fault, repeated on the CPU
+    assert session.use_gpu                       # and the split goes on with a new GPU aligner
