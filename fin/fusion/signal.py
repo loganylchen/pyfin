@@ -3,6 +3,17 @@
 An artificial coordinate axis allows the existing exon/event projection and
 differing-junction windows to represent arbitrary chromosome/strand arms.
 These transient candidates never enter assembly discovery, scoring or EM.
+
+Which coordinates the signal may compare is the junction rule. Under the
+default, `splice_site`, a junction is spliced RNA, so its candidates are the
+positions an intron can have: annotated splice sites and canonical motifs,
+the same restriction assembly applies to its candidates. The signal chooses
+among those positions or moves a junction onto an annotated one; it never
+removes a molecule's vote, and it never puts a junction at a position that is
+neither. Where no candidate is a splice site (a breakpoint inside an exon),
+the sequence placement stands. `veto` is the earlier rule, kept for
+comparison: any position within the correction tolerance competes, and a
+signal win for any other position discards the molecule's path.
 """
 
 from __future__ import annotations
@@ -10,12 +21,13 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import math
 
+from fin.candidates.canonical import MOTIFS_EXTENDED
 from fin.candidates.dataclasses import IntronChain, TranscriptCandidate
 from fin.fusion.analysis import finalize_chains
 from fin.fusion.chains import coordinate_key
-from fin.fusion.correction import path_junctions
-from fin.fusion.junctions import evaluate_junction, move_junction
-from fin.fusion.validation import stitched_template
+from fin.fusion.correction import annotated_splice_sites, path_junctions
+from fin.fusion.junctions import evaluate_junction, fusion_motif, move_junction
+from fin.fusion.validation import stitched_template, validate_stitched_path
 
 
 @dataclass(frozen=True)
@@ -26,11 +38,106 @@ class FusionSignalSettings:
     min_margin: float = 1.0
     min_events: int = 3
     max_hypotheses: int = 128
+    junction_rule: str = "splice_site"
 
     def validate(self):
         if (not self.pore or min(self.flank, self.min_events, self.max_hypotheses) < 1
-                or not math.isfinite(self.min_margin) or self.min_margin <= 0):
+                or not math.isfinite(self.min_margin) or self.min_margin <= 0
+                or self.junction_rule not in JUNCTION_RULES):
             raise ValueError("invalid fusion signal settings")
+
+
+JUNCTION_RULES = ("splice_site", "veto")
+
+
+class SpliceSites:
+    """Is a junction placement a splice site: annotated, or a canonical motif."""
+
+    def __init__(self, genome, transcripts=()):
+        self.genome = genome
+        self.donors, self.acceptors, self.introns = annotated_splice_sites(transcripts)
+
+    def annotated(self, kind, left, right, positions):
+        positions = tuple(positions)
+        if kind == "intron":
+            return any(positions in self.introns.get((left.chrom, left.strand, gene), ())
+                       for gene in set(left.gene_ids) & set(right.gene_ids))
+        return (any(positions[0] in self.donors.get((left.chrom, left.strand, gene), ()) for gene in left.gene_ids)
+                and any(positions[1] in self.acceptors.get((right.chrom, right.strand, gene), ())
+                        for gene in right.gene_ids))
+
+    def canonical(self, left, right, positions):
+        return fusion_motif(self.genome, left, right, tuple(positions)) in MOTIFS_EXTENDED
+
+
+def splice_site_plan(ordered, kind, left, right, sites):
+    """What the signal may do at one junction under the splice-site rule.
+
+    `ordered` holds the sequence placement first, then its alternatives.
+    Returns (action, reason, positions, annotated):
+      abstain  no_splice_site_nearby    no candidate is a splice site: the
+                                         sequence placement stands
+      abstain  only_splice_site         the placement is the only one
+      abstain  placement_not_splice_site the placement is not a splice site and
+                                         none nearby is annotated: a motif
+                                         alone does not move a junction
+      correct  annotated_site           the placement is not a splice site and
+                                         exactly one annotated site is nearby
+      score    -                         the signal compares `positions`
+                                         (splice sites, placement first when it
+                                         is one; annotated sites only when it
+                                         is not)
+    """
+    baseline = tuple(ordered[0])
+    annotated = {tuple(p) for p in ordered if sites.annotated(kind, left, right, p)}
+    valid = [tuple(p) for p in ordered if tuple(p) in annotated or sites.canonical(left, right, p)]
+    if not valid:
+        return "abstain", "no_splice_site_nearby", (), annotated
+    if baseline in valid:
+        if len(valid) == 1:
+            return "abstain", "only_splice_site", (), annotated
+        return "score", None, tuple(valid), annotated
+    pool = tuple(p for p in valid if p in annotated)
+    if not pool:
+        return "abstain", "placement_not_splice_site", (), annotated
+    if len(pool) == 1:
+        return "correct", "annotated_site", pool, annotated
+    return "score", None, pool, annotated
+
+
+def splice_site_outcome(baseline, positions, annotated, result):
+    """Turn a signal contrast over splice sites into (status, reason, move_to).
+
+    A signal win never removes a path. Against an annotated placement an
+    unannotated winner is only recorded; a placement that is not annotated
+    moves to an annotated winner; two annotated, or two unannotated, sites
+    both stay, as coordinate alternatives of one molecule.
+    """
+    if result["status"] == "abstain":
+        return "abstain", result["reason"], None
+    winner = tuple(positions[int(result["winner"].split("_")[1])])
+    if winner == tuple(baseline):
+        return "supported", "summed_llr_contrast", None
+    baseline_annotated, winner_annotated = tuple(baseline) in annotated, winner in annotated
+    if tuple(baseline) not in positions or (winner_annotated and not baseline_annotated):
+        return "corrected", "signal_chose_annotated_site", winner
+    if baseline_annotated and not winner_annotated:
+        return "abstain", "annotated_site_kept", None
+    return "alternative", "alternative_splice_site", winner
+
+
+def _apply_moves(path, moves):
+    """Move junctions of `path`; a move that would overlap an exon is skipped."""
+    applied = []
+    for kind, arm_index, block_index, position in moves:
+        junction = next(j for j in path_junctions(path) if j[:3] == (kind, arm_index, block_index))
+        try:
+            path = _move_path(path, junction, position)
+        except ValueError:
+            applied.append(False)
+            continue
+        applied.append(True)
+    return path, applied
 
 
 def virtual_candidates(paths, genome):
@@ -181,6 +288,112 @@ def score_signal_contrast(candidates, records, settings):
     return dict(audit, status=status, reason="summed_llr_contrast", winner=winner, margin=margin)
 
 
+def _splice_site_selection(read, audits, query, genome, settings):
+    """Apply the splice-site rule's moves to a read's paths; no path is removed.
+
+    A `corrected` audit moves the junction of its own source path; an
+    `alternative` audit adds a copy of that (corrected) path with the junction
+    at the other splice site. Every moved path is validated again as a whole
+    transcript against the read and must stay competitive with the read's best
+    sequence-validated path (within `settings.min_score_margin`, as for the
+    sequence selection); a move that fails either is withdrawn and the audit
+    says why. Returns (selected, reason, evaluated derivations of moved paths).
+    Audits are updated in place.
+    """
+    from fin.fusion.analysis import EvaluatedPath, _geometry
+
+    for audit in audits:
+        audit["retained_alternative"] = True
+    moves = {}
+    for audit in audits:
+        if audit["status"] in ("corrected", "alternative"):
+            move = (audit["kind"], audit["arm_index"], audit["block_index"], tuple(audit["move_to"]))
+            moves.setdefault(audit["alternative_index"], []).append((audit, move))
+    if not moves:
+        return read.selected, read.reason, ()
+
+    def validate(path):
+        return validate_stitched_path(path, query, genome, min_anchor=settings.junction_anchor,
+                                      min_identity=settings.min_identity, min_coverage=settings.min_read_coverage,
+                                      max_hits=settings.max_hits, domain=read.coverage_domain)
+
+    def mapping_quality(path):
+        wanted = _geometry(path)
+        values = [item.min_mapping_quality for item in read.evaluated if _geometry(item.proposed) == wanted]
+        return min(values) if values else 0
+
+    sources = [validate(path) for path in read.selected]
+    scores = [v.score for v in sources if v.status == "validated" and v.score is not None]
+    scores += [item.validation.score for item in read.evaluated
+               if item.validation.status == "validated" and item.validation.score is not None]
+    best = max(scores) if scores else None
+
+    def acceptable(path):
+        validation = validate(path)
+        if validation.status != "validated" or validation.score is None:
+            return validation, "moved_path_not_validated"
+        # competitive exactly as in the sequence selection: equal to the best,
+        # or less than the margin behind it
+        if best is None or (validation.score != best and best - validation.score >= settings.min_score_margin):
+            return validation, "moved_path_not_competitive"
+        return validation, None
+
+    selected, derived = [], []
+    for index, source in enumerate(read.selected):
+        path, validation = source, None
+        applied = []
+        for audit, move in moves.get(index, ()):
+            if audit["status"] != "corrected":
+                continue
+            moved, (done,) = _apply_moves(path, [move])
+            if not done:
+                audit.update(status="abstain", reason="correction_overlaps_exon")
+                continue
+            check, failure = acceptable(moved)
+            if failure:
+                audit.update(status="abstain", reason=failure, moved_validation_reason=check.reason,
+                             moved_validation_score=check.score)
+                continue
+            path, validation = moved, check
+            applied.append(audit)
+        for audit in applied:
+            audit["result_path_coordinates"] = coordinate_key(path)
+        selected.append(path)
+        if applied:
+            derived.append(EvaluatedPath(source, path, None, validation, mapping_quality(source),
+                                         origin="signal_stage_move"))
+        for audit, move in moves.get(index, ()):
+            if audit["status"] != "alternative":
+                continue
+            moved, (done,) = _apply_moves(path, [move])
+            if not done:
+                audit.update(status="abstain", reason="alternative_overlaps_exon")
+                continue
+            check, failure = acceptable(moved)
+            if failure:
+                audit.update(status="abstain", reason=failure, moved_validation_reason=check.reason,
+                             moved_validation_score=check.score)
+                continue
+            audit["result_path_coordinates"] = coordinate_key(moved)
+            selected.append(moved)
+            derived.append(EvaluatedPath(source, moved, None, check, mapping_quality(source),
+                                         origin="signal_stage_move"))
+    unique = {}
+    for path in selected:
+        unique.setdefault(_geometry(path), path)          # paths differing only in their ends both stay
+    selected = tuple(unique.values())
+    corrected = [audit for audit in audits if audit["status"] == "corrected"]
+    if len({coordinate_key(path) for path in selected}) > 1:
+        reason = "coordinate_ambiguity"
+    elif corrected:
+        # moved onto an annotated site: by the annotation alone, or because the signal chose it
+        reason = ("splice_site_corrected" if all(audit["reason"] == "annotated_site" for audit in corrected)
+                  else "signal_resolved_coordinates")
+    else:
+        reason = read.reason
+    return selected, reason, tuple(derived)
+
+
 def _move_path(path, junction, positions):
     kind, arm_index, _, left, right = junction
     left, right = move_junction(left, right, positions)
@@ -192,16 +405,22 @@ def _move_path(path, junction, positions):
     return replace(path, arms=tuple(arms))
 
 
-def validate_fusion_signal(analysis, evidence, genome, signal_path, settings=None, *, backend=None):
-    """Validate sequence-selected paths; conflicts veto, abstentions never vote.
+def validate_fusion_signal(analysis, evidence, genome, signal_path, settings=None, *, backend=None,
+                           annotation_transcripts=()):
+    """Check the junction coordinates of sequence-selected paths with the signal.
 
     Unlike assembly's AS-tie gate, this tests junction coordinate alternatives
     around a sequence-supported fusion. It reuses the scorer, not that gate.
     Signal never promotes an unvalidated sequence path or breaks identical-
-    transcript microhomology ties.
+    transcript microhomology ties. What a signal win does depends on
+    `settings.junction_rule` (module docstring): under `splice_site` it
+    chooses among splice sites and never removes a vote; under `veto` it
+    removes the path. `annotation_transcripts` supplies the annotated sites.
     """
     settings = settings or FusionSignalSettings()
     settings.validate()
+    sites = SpliceSites(genome, annotation_transcripts)
+    splice_rule = settings.junction_rule == "splice_site"
     backend = backend if backend is not None else KrillFusionBackend(signal_path, settings)
     molecules = {molecule.read_id: molecule for molecule in evidence.molecules}
     reads = []
@@ -241,26 +460,55 @@ def validate_fusion_signal(analysis, evidence, genome, signal_path, settings=Non
                 baseline = left.exit_position, right.entry_position
                 ordered = [baseline] + sorted(positions - {baseline})
                 audit["positions"] = ordered
-                used += len(ordered)
+                hypotheses = ordered
+                if splice_rule:
+                    action, why, compared, annotated = splice_site_plan(ordered, kind, left, right, sites)
+                    audit["annotated_positions"] = sorted(annotated)
+                    if action == "abstain":
+                        audits.append(dict(audit, reason=why))
+                        continue
+                    if action == "correct":
+                        audits.append(dict(audit, status="corrected", reason=why, move_to=compared[0]))
+                        continue
+                    hypotheses = list(compared)
+                    audit["compared_positions"] = hypotheses
+                used += len(hypotheses)
                 if used > settings.max_hypotheses:
                     audits.append(dict(audit, reason="signal_hypothesis_limit"))
                     continue
-                if len(ordered) < 2:
+                if len(hypotheses) < 2:
                     audits.append(audit)
                     continue
                 try:
-                    candidates = virtual_candidates([_move_path(path, junction, position) for position in ordered], genome)
+                    candidates = virtual_candidates([_move_path(path, junction, position) for position in hypotheses],
+                                                    genome)
                     if len({candidate.sequence for candidate in candidates}) != len(candidates):
                         audits.append(dict(audit, reason="identical_transcript_alternatives"))
                         continue
                     records = backend(read.read_id, molecules[read.read_id].sequence, candidates)
-                    audit.update(score_signal_contrast(candidates, records, settings))
+                    result = score_signal_contrast(candidates, records, settings)
+                    audit.update(result)
                     audit["effective_gpu"] = getattr(backend, "gpu", None)
+                    if splice_rule:
+                        status, why, move = splice_site_outcome(baseline, hypotheses, annotated, result)
+                        audit.update(contrast_status=result["status"], status=status, reason=why)
+                        if move is not None:
+                            audit["move_to"] = move
                 except Exception as error:
                     audit.update(reason="signal_backend_or_record_error", error=f"{type(error).__name__}: {error}")
                 audits.append(audit)
         if used > settings.max_hypotheses:
             audits = [dict(audit, status="abstain", reason="signal_hypothesis_limit") for audit in audits]
+        if splice_rule:
+            selected, reason, derived = _splice_site_selection(
+                read, audits, molecules[read.read_id].sequence, genome, analysis.settings)
+            # the assembly annotations describe the SOURCE paths, by their own coordinates
+            reads.append(replace(read, signal=tuple(audits), selected=selected, reason=reason,
+                                 evaluated=read.evaluated + derived,
+                                 assembly_junctions=tuple(dict(audit, retained_alternative=True,
+                                                               describes="source_path")
+                                                          for audit in read.assembly_junctions)))
+            continue
         rejected = {audit["alternative_index"] for audit in audits if audit["status"] == "conflict"}
         selected = tuple(path for index, path in enumerate(read.selected) if index not in rejected)
         audits = [dict(audit, retained_alternative=audit["alternative_index"] not in rejected) for audit in audits]
@@ -276,7 +524,10 @@ def validate_fusion_signal(analysis, evidence, genome, signal_path, settings=Non
     by_read = {read.read_id: read for read in reads}
     chains = finalize_chains([read.selected[0] for read in reads if read.status == "supported_path"],
                              by_read, analysis.settings)
-    statuses = [audit["status"] for read in reads for audit in read.signal]
+    # under the splice-site rule a junction counts as scored only if the signal
+    # was compared; a move onto the one annotated site asked nothing of it
+    statuses = [("abstain" if splice_rule and audit.get("contrast_status") not in ("supported", "conflict")
+                 else audit["status"]) for read in reads for audit in read.signal]
     status = ("no_applicable_reads" if not statuses else "abstained" if set(statuses) == {"abstain"}
               else "scored" if "abstain" not in statuses else "partially_scored")
     return replace(analysis, reads=tuple(reads), chains=chains, signal_status=status)

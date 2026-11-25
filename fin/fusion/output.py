@@ -139,10 +139,16 @@ def write_fusion_outputs(analysis, genome, output_dir):
                     geometries.setdefault(geometry, alternative)
             coordinate_alternatives = [{"positions": positions, "read_ids": sorted(read_ids)}
                                        for positions, read_ids in sorted(coordinates.items())]
-            signal_statuses = [audit["status"] for read_id in chain.full_support_read_ids
-                               for audit in reads[read_id].signal if audit.get("retained_alternative", True)]
+            audits = [audit for read_id in chain.full_support_read_ids
+                      for audit in reads[read_id].signal if audit.get("retained_alternative", True)]
+            signal_statuses = [audit["status"] for audit in audits]
+            # a junction the signal moved or doubled (splice-site rule); a move
+            # onto the one annotated site needs no signal and has no contrast
+            moved = any(audit["status"] in ("corrected", "alternative") and audit.get("contrast_status")
+                        for audit in audits)
             signal_status = ("not_scored" if not signal_statuses else
                              "signal_supported" if set(signal_statuses) == {"supported"} else
+                             "signal_moved_coordinates" if moved else
                              "partially_signal_supported" if "supported" in signal_statuses else
                              "sequence_only_signal_abstained")
             writer.writerow((chain.chain_id, chain.status, path.event_class, _json(path.gene_path), len(path.arms),
@@ -199,9 +205,12 @@ def write_fusion_outputs(analysis, genome, output_dir):
                         correction_output.write(_json({"read_id": read.read_id, "correction_id": identifier,
                                                        **asdict(item.correction)}) + "\n")
                         seen_corrections.add(identifier)
-                evaluated.append({"observed": asdict(item.observed), "proposed": asdict(item.proposed),
-                                  "correction_id": identifier, "validation": asdict(item.validation),
-                                  "min_mapping_quality": item.min_mapping_quality})
+                record = {"observed": asdict(item.observed), "proposed": asdict(item.proposed),
+                          "correction_id": identifier, "validation": asdict(item.validation),
+                          "min_mapping_quality": item.min_mapping_quality}
+                if item.origin != "sequence_selection":
+                    record["origin"] = item.origin
+                evaluated.append(record)
             read_output.write(_json({"read_id": read.read_id, "status": read.status, "reason": read.reason,
                                      "path_count": read.path_count, "search_windows": read.search_windows,
                                      "correction_ids": sorted(seen_corrections),

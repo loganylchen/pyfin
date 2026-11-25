@@ -164,6 +164,7 @@ def _print_all_options(ctx, _param, value):
 @click.option("--max-dist", default=6, show_default=True, type=click.IntRange(min=0), help="Maximum cluster diameter in breakpoint coordinates, not transitive linkage (only with --fusion).")
 @click.option("--flank-bp", default=35, show_default=True, type=click.IntRange(min=12, max=100), help="Fixed-query junction comparison flank (only with --fusion).")
 @click.option("--fusion-junction-tolerance", default=3, show_default=True, type=click.IntRange(min=0, max=20), help="Maximum proposed fusion/internal splice boundary correction in bp; requires read sequence evidence.")
+@click.option("--fusion-signal-junction-rule", "fusion_signal_junction_rule", type=click.Choice(["splice_site", "veto"]), default="splice_site", show_default=True, help="What the signal may do to a fusion molecule's junction coordinates (only with --fusion and a signal). 'splice_site': compare only annotated splice sites and canonical motifs, choose among them or move a junction onto an annotated site, never discard the molecule. 'veto': the earlier rule; any position within the correction tolerance competes and a signal win for another position discards the molecule's path.")
 @click.option("--fusion-max-internal-gap-bp", default=30, show_default=True, type=click.IntRange(min=0), help="Reject fusion paths with an internal unmapped read gap >= this many bp; 0 disables this nomination guard, not sequence validation. A gap alone does not identify an adapter.")
 @click.option("--max-reads-per-interval-for-dtw", "max_reads_for_dtw", default=2000, show_default=True, type=int, help="Cap reads per interval for read-to-read DTW (subsample beyond this).")
 @click.option("--min-novel-reads", default=1, show_default=True, type=int, help="Drop novel candidates with fewer supporting reads (after collapsing).")
@@ -341,6 +342,7 @@ def main(
     flank_bp,
     fusion_junction_tolerance,
     fusion_max_internal_gap_bp,
+    fusion_signal_junction_rule,
     max_reads_for_dtw,
     min_novel_reads,
     min_abundance,
@@ -872,6 +874,7 @@ def main(
                                 signal_settings=FusionSignalSettings(
                                     pore=cfg.krill_pore, use_gpu=cfg.use_gpu,
                                     flank=cfg.m2_summed_llr_flank, min_margin=cfg.m2_summed_llr_margin,
+                                    junction_rule=fusion_signal_junction_rule,
                                 ),
                                 assembly_gtf_path=cfg.output_gtf if has_assembly_support else None,
                                 assembly_support_path=assembly_support if has_assembly_support else None)

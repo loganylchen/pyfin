@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, "/SSD/logan/dev/pyfin")
 from fin.fusion.pipeline import run_fusion_analysis
 from fin.fusion.analysis import FusionSettings
+from fin.fusion.signal import JUNCTION_RULES, FusionSignalSettings
 
 
 def main():
@@ -36,6 +37,8 @@ def main():
                     help="fraction of the FULL read the stitched template must cover; real dRNA "
                          "reads carry ~80 bp of non-genomic 3' tail plus a few 5' bases, so 0.9 "
                          "rejects genuine fusions on shorter molecules")
+    ap.add_argument("--junction-rule", choices=JUNCTION_RULES, default="splice_site",
+                    help="what the signal may do to junction coordinates (only with --signal)")
     a = ap.parse_args()
     t0 = time.time()
     settings = FusionSettings(min_support=a.min_support, min_clip_bases=a.min_clip,
@@ -43,6 +46,7 @@ def main():
     analysis = run_fusion_analysis(
         a.bam, a.reference, a.out, gtf_path=a.gtf, sequence_path=a.fastq,
         settings=settings, threads=a.threads, signal_path=a.signal,
+        signal_settings=FusionSignalSettings(junction_rule=a.junction_rule),
         realign_workers=a.realign_workers,
     )
     print(f"reads examined: {len(analysis.reads)}   chains: {len(analysis.chains)}   "

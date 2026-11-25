@@ -102,10 +102,15 @@ def observed_junction_registry(paths):
     return {key: tuple(sorted(positions)) for key, positions in sorted(registry.items())}
 
 
-def annotation_junction_registry(paths, transcripts, *, tolerance=3):
-    """Nominate nearby transcript introns and gene-specific fusion arm endpoints."""
-    if tolerance < 0:
-        raise ValueError("annotation nomination tolerance must be nonnegative")
+def annotated_splice_sites(transcripts):
+    """Annotated exon ends, exon starts and introns per (chrom, strand, gene_id).
+
+    In path coordinates: a donor is where an arm's last block may end
+    (`exit_position`), an acceptor where the next block may begin
+    (`entry_position`), an intron the (exit, entry) pair of two consecutive
+    exons. Every exon contributes both ends, the transcript's outer ends
+    included, exactly as the annotation nominations always have.
+    """
     donors, acceptors, introns = {}, {}, {}
     for transcript in transcripts:
         if not transcript.gene_id or transcript.strand not in ("+", "-"):
@@ -119,6 +124,14 @@ def annotation_junction_registry(paths, transcripts, *, tolerance=3):
             positions = ((previous[1], following[0]) if transcript.strand == "+"
                          else (previous[0], following[1]))
             introns.setdefault(key, set()).add(positions)
+    return donors, acceptors, introns
+
+
+def annotation_junction_registry(paths, transcripts, *, tolerance=3):
+    """Nominate nearby transcript introns and gene-specific fusion arm endpoints."""
+    if tolerance < 0:
+        raise ValueError("annotation nomination tolerance must be nonnegative")
+    donors, acceptors, introns = annotated_splice_sites(transcripts)
     registry = {}
     for path in paths:
         for kind, _, _, left, right in path_junctions(path):

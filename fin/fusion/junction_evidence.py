@@ -136,7 +136,10 @@ def _correction_records(audit, path, left_arm_index):
         }
         correction = item.correction
         if correction is None:
-            record["correction_status"] = "no_correction_record"
+            # a path the signal stage moved a junction of carries no sequence-stage
+            # correction; its derivation is the move, validated anew
+            record["correction_status"] = ("signal_stage_move" if item.origin == "signal_stage_move"
+                                           else "no_correction_record")
         else:
             record["correction_status"] = correction.status
             record["correction_reason"] = correction.reason

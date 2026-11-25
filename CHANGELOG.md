@@ -17,6 +17,26 @@ not recorded here.
   `scores.unfiltered.tsv` -- and the TPM figures inside `abundance_refit.json`
   differ.
 
+- **Fusion junctions are placed on splice sites, and the signal no longer
+  discards fusion molecules** (`--fusion`; it always has the signal, since
+  `--signal` is required). The signal check used to let every position within
+  3 bases of a junction compete, and dropped a molecule's path when another
+  position scored lower. On the whole K562 rep4 run1 library that removed the
+  BCR:e14>ABL1:e2 positive control: four of its five molecules lost their vote
+  to positions next to the annotated junction, three of which are not splice
+  sites. Now only annotated splice sites and canonical motifs compete, as for
+  assembly's own candidates; the signal chooses among them or moves a junction
+  onto an annotated site, a moved path must validate again against the read
+  and stay competitive with its best path, and no molecule loses its vote.
+  On the same library: 69 models in 48 events, the same events the sequence
+  alone gives (the earlier rule: 64 models in 43 events), with BCR-ABL1 on
+  five molecules. Three models changed shape: two BAG6>SLC44A4 models became
+  one, and a CT45A9 readthrough became two, one of them now named
+  CT45A10:e4>CT45A9:e5. `fusions.tsv` can report `signal_moved_coordinates`,
+  a chain `splice_site_resolved`. `--fusion-signal-junction-rule veto` keeps
+  the earlier rule; on that library its 14 tables and FASTAs were
+  byte-identical to the previous code's.
+
 No other change in this release is meant to alter what is assembled. What was
 checked is under "Verification" below; what it does not cover is said there.
 

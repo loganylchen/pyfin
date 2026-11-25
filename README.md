@@ -386,13 +386,28 @@ reads supply nearby nominations and structural annotations, never extra fusion
 read votes. Fusion-edge donor/acceptor support is not support for the edge itself.
 These aggregated counts are not claimed to be independently signal-validated.
 
-Fusion also uses the supplied signal with assembly's krill eventalign and local
-**summed-LLR** reducer, pore, GPU request, window flank and decision margin.
-Only already sequence-supported complete paths are eligible: conflicting
-coordinate alternatives are removed, while identical-template ambiguity,
-missing signal, incomplete contrasts and weak coverage explicitly abstain.
-If all alternatives conflict, the read no longer supplies a fusion vote.
-Abstention retains clearly labeled sequence-only evidence, not a signal pass.
+Fusion also uses the supplied signal (always, since `--signal` is required)
+with assembly's krill eventalign and local **summed-LLR** reducer, pore, GPU
+request, window flank and decision margin, to check where each junction of an
+already sequence-supported path sits. A junction in RNA is spliced, so the
+positions compared are the ones an intron can have -- annotated splice sites
+and canonical motifs -- as for assembly's own candidates. The signal chooses
+among them: a placement that is not annotated moves to an annotated site the
+signal prefers; an unannotated winner never replaces an annotated placement;
+two annotated sites (a tandem acceptor such as NAGNAG) both stay as coordinate
+alternatives of the molecule. A placement that is not a splice site moves to
+the one annotated site nearby, if there is exactly one; a motif alone does not
+move it, and where no position nearby is a splice site (a breakpoint inside an
+exon) the sequence placement stands. Every move, and every added alternative,
+must validate again as a whole transcript against the read and stay within
+the selection margin of the read's best path, or it is withdrawn: a junction
+moves only where the read's own sequence allows the new position. The signal
+never removes a molecule's vote. Identical-template ambiguity, missing signal, incomplete contrasts and
+weak coverage abstain; abstention retains clearly labeled sequence-only
+evidence, not a signal pass. `--fusion-signal-junction-rule veto` restores the
+earlier rule, under which any position within the correction tolerance
+competed and a signal win for another position discarded the path; on a whole
+K562 library that rule removed the BCR-ABL1 positive control.
 This shares the scoring scheme, not assembly's AS-tie gate, candidates or EM.
 The standalone API remains sequence-only unless `signal_path` is provided.
 These RNA-level calls do not establish genomic rearrangements.
@@ -404,8 +419,9 @@ representative coordinates. `fusion_transcripts.fa` and `fusion_arms.jsonl`
 retain alternative templates and exon paths; no fictitious multi-chromosome GTF
 is emitted. `fusion_reads.jsonl`, `junction_corrections.jsonl`, `junction_signal.jsonl` and
 `fusion_manifest.json` preserve decisions, limits, settings and provenance.
-The TSV's `signal_status` distinguishes full/partial local signal support from
-sequence-only calls. See `docs/FUSION_SIGNAL_VALIDATION.md` for scope and checks.
+The TSV's `signal_status` distinguishes full/partial local signal support, a
+junction the signal moved to another splice site (`signal_moved_coordinates`),
+and sequence-only calls. See `docs/FUSION_SIGNAL_VALIDATION.md` for scope and checks.
 
 **Fused-transcript level.** On top of the chains, `fusion_models.tsv` reports
 one row per *fused transcript model*: which annotated isoform of each gene

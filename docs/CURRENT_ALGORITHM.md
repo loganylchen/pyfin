@@ -367,8 +367,20 @@ Rules worth knowing because they change what is reported:
   **not** precise-coordinate support and the export never infers one from the
   other.
 
-Fusion has **not** been benchmarked against any fusion caller. Signal
-validation of fusion junctions is available but off by default.
+- **The signal places junctions on splice sites; it does not discard
+  molecules.** `--signal` is required, so every `--fusion` run checks junction
+  coordinates with it. Only annotated splice sites and canonical motifs
+  compete; the signal chooses among them, moves an unannotated placement onto
+  an annotated site, and keeps two annotated sites as coordinate alternatives
+  (`fin/fusion/signal.py:73`, `:108`). A placement that is not a splice site
+  moves only to an annotated site; with no splice site nearby the sequence
+  placement stands. Every moved or added path must validate again against the
+  read and stay within the selection margin of its best path, or the move is
+  withdrawn (`fin/fusion/signal.py:331`). The earlier rule, where a signal win for any position
+  within +/-3 bp discarded the path, removed the K562 BCR-ABL1 positive
+  control and is kept only as `--fusion-signal-junction-rule veto`.
+
+Fusion has **not** been benchmarked against any fusion caller.
 
 ---
 

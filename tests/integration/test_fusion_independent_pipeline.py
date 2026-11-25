@@ -110,6 +110,28 @@ def test_pipeline_reads_final_assembly_evidence_and_audits_signal_abstention(tmp
         assert next(csv.DictReader(handle, delimiter="\t"))["signal_status"] == "sequence_only_signal_abstained"
 
 
+def test_the_signal_step_is_given_the_annotation_and_the_settings(tmp_path, monkeypatch):
+    # the splice-site rule needs the annotated sites; without them every
+    # annotated junction would count as an unannotated motif
+    import fin.fusion.signal as fusion_signal
+
+    bam, reference, fastq, gtf = _inputs(tmp_path)
+    seen = {}
+
+    def capture(analysis, evidence, genome, signal_path, settings, **kwargs):
+        seen.update(settings=settings, transcripts=kwargs.get("annotation_transcripts"))
+        return analysis
+
+    monkeypatch.setattr(fusion_signal, "validate_fusion_signal", capture)
+    settings = fusion_signal.FusionSignalSettings(junction_rule="veto")
+    signal = tmp_path / "unused.slow5"
+    signal.write_text("never read: the signal step is replaced\n")
+    run_fusion_analysis(bam, reference, tmp_path / "result", gtf_path=gtf, sequence_path=fastq,
+                        signal_path=signal, signal_settings=settings)
+    assert seen["settings"] is settings
+    assert sorted(t.transcript_id for t in seen["transcripts"]) == ["A.tx", "B.tx", "C.tx"]
+
+
 def test_failed_rerun_does_not_expose_previous_fusion_calls(tmp_path):
     output = tmp_path / "output"
     with FusionPublication(output) as publication:

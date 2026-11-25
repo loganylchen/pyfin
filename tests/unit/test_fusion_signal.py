@@ -20,6 +20,11 @@ from fin.fusion.signal import (
 from fin.fusion.validation import stitched_template
 from fin.scoring.m2_junction_nll import _mean_nll_in_window, diff_junction_windows, tx2genome_array
 
+# The tests below on a random genome exercise the earlier rule, where any
+# position within the tolerance competes and a signal win discards the path.
+# The splice-site rule, the default, is tested in test_fusion_signal_splice_rule.py.
+VETO = FusionSignalSettings(junction_rule="veto")
+
 
 def _fixture(strands=("+", "+", "+")):
     generator = random.Random(273)
@@ -115,7 +120,7 @@ def _analysis():
 
 def test_signal_conflict_removes_full_chain_vote_without_mutating_original():
     analysis, evidence, genome = _analysis()
-    result = validate_fusion_signal(analysis, evidence, genome, "unused", backend=lambda read, query, candidates: [
+    result = validate_fusion_signal(analysis, evidence, genome, "unused", VETO, backend=lambda read, query, candidates: [
         _record(candidate, 2 if index == 0 else 0) for index, candidate in enumerate(candidates)])
     assert not result.chains
     assert result.reads[0].reason == "signal_junction_conflict"
@@ -131,7 +136,7 @@ def test_signal_resolves_existing_alternatives_without_discarding_supported_read
     analysis = replace(analysis, reads=(replace(analysis.reads[0], selected=(path, alternate),
                                                reason="coordinate_ambiguity"),))
     truth = stitched_template(path, genome)[0]
-    result = validate_fusion_signal(analysis, evidence, genome, "unused", backend=lambda read, query, candidates: [
+    result = validate_fusion_signal(analysis, evidence, genome, "unused", VETO, backend=lambda read, query, candidates: [
         _record(candidate, 0 if candidate.sequence == truth else 2) for candidate in candidates])
     assert result.reads[0].selected == (path,)
     assert result.reads[0].reason == "signal_resolved_coordinates"
@@ -146,7 +151,7 @@ def test_backend_missing_abstains_and_keeps_sequence_evidence():
     def fail(*args):
         raise ImportError("krill unavailable")
 
-    result = validate_fusion_signal(analysis, evidence, genome, "unused", backend=fail)
+    result = validate_fusion_signal(analysis, evidence, genome, "unused", VETO, backend=fail)
     assert result.chains == analysis.chains
     assert result.signal_status == "abstained"
     assert result.reads[0].signal[0]["reason"] == "signal_backend_or_record_error"
@@ -154,7 +159,7 @@ def test_backend_missing_abstains_and_keeps_sequence_evidence():
 
 def test_hypothesis_limit_abstains_entire_read():
     analysis, evidence, genome = _analysis()
-    result = validate_fusion_signal(analysis, evidence, genome, "unused", FusionSignalSettings(max_hypotheses=1),
+    result = validate_fusion_signal(analysis, evidence, genome, "unused", replace(VETO, max_hypotheses=1),
                                     backend=lambda *args: pytest.fail("must not score truncated hypotheses"))
     assert result.chains == analysis.chains
     assert all(audit["reason"] == "signal_hypothesis_limit" for audit in result.reads[0].signal)
@@ -169,14 +174,15 @@ def test_identical_templates_never_resolve_microhomology():
     correction = replace(analysis.reads[0].corrections[0], junctions=(PathJunction("fusion", 0, 0, decision),))
     analysis = replace(analysis, reads=(replace(analysis.reads[0], corrections=(correction,)),))
     genome = dict(genome, A=genome["A"][:500] + genome["B"][200] + genome["A"][501:])
-    result = validate_fusion_signal(analysis, evidence, genome, "unused",
+    result = validate_fusion_signal(analysis, evidence, genome, "unused", VETO,
                                     backend=lambda *args: pytest.fail("identical templates must abstain"))
     assert result.reads[0].selected == (path,)
     assert result.reads[0].signal[0]["reason"] == "identical_transcript_alternatives"
 
 
 @pytest.mark.parametrize("settings", [FusionSignalSettings(flank=0), FusionSignalSettings(min_margin=float("nan")),
-                                     FusionSignalSettings(min_events=0), FusionSignalSettings(max_hypotheses=0)])
+                                     FusionSignalSettings(min_events=0), FusionSignalSettings(max_hypotheses=0),
+                                     FusionSignalSettings(junction_rule="nearest")])
 def test_invalid_signal_settings_rejected(settings):
     with pytest.raises(ValueError):
         settings.validate()

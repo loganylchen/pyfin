@@ -177,3 +177,17 @@ def test_a_run_without_fusion_says_so_in_its_summary(invoke, tmp_path):
 def test_an_unknown_pore_is_rejected_by_the_option(invoke):
     result = invoke("--no-preflight", "--pore", "rna003")
     assert result.exit_code == 2 and "rna003" in result.output
+
+
+def test_the_fusion_signal_junction_rule_reaches_the_fusion_analysis(invoke, monkeypatch):
+    import fin.fusion.pipeline as fusion_pipeline
+
+    seen = []
+    monkeypatch.setattr(fusion_pipeline, "run_fusion_analysis",
+                        lambda *_a, **kwargs: seen.append(kwargs["signal_settings"].junction_rule))
+    assert invoke("--no-preflight", "--fusion").exit_code == 0
+    _Runner.configs.clear()
+    result = invoke("--no-preflight", "--fusion", "--fusion-signal-junction-rule", "veto")
+    assert result.exit_code == 0, result.output
+    assert seen == ["splice_site", "veto"]
+    assert invoke("--no-preflight", "--fusion", "--fusion-signal-junction-rule", "nearest").exit_code != 0

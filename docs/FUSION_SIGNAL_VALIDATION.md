@@ -31,10 +31,46 @@ assembly discovery, assignment, selection, EM and refit remain unchanged.
    assembly's scoring method, **not its exact-AS-tie nomination gate**.
    Every hypothesis must return a successful record, finite scores, spanning
    coverage and at least three finite events on each shared flank.
-7. A decisive conflict removes that already-enumerated path alternative.
-   Another sequence-validated alternative may survive, resolving coordinates
-   without discarding the molecule. If none survives, the molecule supplies no
-   complete-chain vote. Signal never promotes a sequence-invalid path or
+7. Which positions compete, and what a win does, is the junction rule
+   (`FusionSignalSettings.junction_rule`, CLI `--fusion-signal-junction-rule`).
+   **`splice_site` (default).** A junction in RNA is spliced, so only the
+   positions an intron can have compete: annotated splice sites (exon ends and
+   starts, or introns, of the arm's own genes) and canonical motifs
+   (GT-AG, GC-AG, AT-AC). If none is a splice site, the sequence placement
+   stands (`no_splice_site_nearby`; a breakpoint inside an exon). If the
+   placement is the only one, nothing is compared. If the placement is not a
+   splice site, it moves to the one annotated site nearby (`corrected`,
+   `annotated_site`, no signal asked), the signal chooses among several
+   annotated sites, and a motif alone does not move it
+   (`placement_not_splice_site`). If the placement is a splice site, the
+   signal compares the splice sites: a win for the placement is `supported`;
+   a win for an annotated site over an unannotated placement moves the
+   junction (`corrected`, `signal_chose_annotated_site`); a win for an
+   unannotated site over an annotated placement is recorded and nothing moves
+   (`annotated_site_kept`); a win between two annotated, or two unannotated,
+   sites keeps both as coordinate alternatives of the molecule (`alternative`).
+   Every moved or added path is validated again as a whole transcript against
+   the read and must stay within `min_score_margin` of the read's best
+   sequence-validated path, as in the sequence selection; otherwise the move is
+   withdrawn (`moved_path_not_validated`, `moved_path_not_competitive`). Moves
+   on several junctions of one path are applied and validated one at a time.
+   A 3-base shift costs a 3-base indel (score 10) unless the read itself
+   carries it, so in practice a junction moves only where the read's sequence
+   allows the new position. No molecule loses its vote. `contrast_status`
+   keeps the raw contrast result.
+   **`veto` (earlier rule).** Every nominated position within the tolerance
+   competes; a decisive conflict removes that path alternative, and a molecule
+   with none left supplies no complete-chain vote. On the whole K562 rep4 run1
+   library this rule removed `BCR:e14>ABL1:e2`: four of its five molecules lost
+   their vote to positions 2-3 bases off the annotated BCR exon 14 / ABL1
+   exon 2 boundary, at a run of A where RNA002 current hardly fixes the
+   length. Three of the four winning positions are not splice sites (the BCR
+   side would need GT where the genome has CA; the ABL1 side 2 bases on lacks
+   an AG); the fourth is the second AG of a `CAG|AAG` tandem acceptor that
+   GENCODE also annotates -- the case for keeping two annotated sites as
+   alternatives rather than discarding either. All five reads' basecalls
+   carry the annotated junction.
+   Under either rule the signal never promotes a sequence-invalid path or
    assembles a new combination of independently winning edges.
 8. Missing/failed signal, duplicate/missing hypothesis records, insufficient
    coverage, nomination/hypothesis limits and weak margins explicitly abstain.
@@ -74,17 +110,28 @@ publication; an unavailable backend or absent read signal is instead audited
 as abstention. All supplied evidence files are included in input snapshots.
 
 - `junction_signal.jsonl`: every attempted junction, coordinate alternatives,
-  local sums, event counts, margin, support/conflict/abstention, and whether the
-  parent alternative survived. Successful backend calls report effective GPU.
+  local sums, event counts, margin, the decision (`supported`, `corrected`,
+  `alternative` or `abstain` under the splice-site rule; `supported`,
+  `conflict` or `abstain` under the veto rule) with its reason, the annotated
+  and compared positions, the position moved to (`move_to`), the coordinates
+  of the path that resulted (`result_path_coordinates`), and whether the
+  parent alternative survived. `path_coordinates` names the SOURCE path. Successful backend calls report effective GPU.
 - `fusion_reads.jsonl`: sequence evaluations, selected surviving paths,
   signal decisions, and assembly structural annotations. Original alternative
-  indices are retained; `path_coordinates` disambiguates them after filtering.
+  indices are retained; `path_coordinates` names the source path after
+  filtering, `result_path_coordinates` the path a move produced. Under the
+  splice-site rule a moved path is added to `evaluated` with
+  `"origin": "signal_stage_move"` (source as `observed`, its new validation),
+  and assembly annotations say `"describes": "source_path"`.
 - `junction_corrections.jsonl`: the preceding **sequence-stage** decisions;
   their original `not_scored` field is not the later signal verdict.
 - `fusions.tsv`: `signal_status` distinguishes `signal_supported`,
-  `partially_signal_supported`, `sequence_only_signal_abstained` and
-  `not_scored`. A coordinate result may be `signal_resolved` even if invariant
-  internal junctions had no signal contrast. Existing minimum-support and
+  `signal_moved_coordinates` (the signal moved a junction to another splice
+  site, or kept a second one), `partially_signal_supported`,
+  `sequence_only_signal_abstained` and `not_scored`. A coordinate result may
+  be `signal_resolved` even if invariant internal junctions had no signal
+  contrast, and is `splice_site_resolved` when a junction moved onto the one
+  annotated site nearby without the signal. Existing minimum-support and
   readthrough classifications still apply.
 - `fusion_manifest.json`: requested settings, actual aggregate scoring status,
   assembly-evidence count, file snapshots, output hashes and source hash.
@@ -109,7 +156,8 @@ python -m pytest tests/unit/test_fusion_signal.py \
   tests/integration/test_fusion_independent_pipeline.py::test_pipeline_reads_final_assembly_evidence_and_audits_signal_abstention -q
 ```
 
-Actual CPU krill 0.1.6 eventalign was also exercised on the existing 575-record
+Under the earlier **veto** rule (the default then), actual CPU krill 0.1.6
+eventalign was also exercised on the existing 575-record
 chrIS Sequin subset of `SGNex_K562_directRNA_replicate4_run1`, with ordinary
 real-drna assembly settings. The completed assembly contributed 53 eligible
 junctions. On molecule `86dba9e7-765e-44ea-a173-6abf9852d633`, fusion-edge

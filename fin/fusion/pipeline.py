@@ -99,7 +99,8 @@ def run_fusion_analysis(bam_path, reference_path, output_dir, *, gtf_path=None,
                 from fin.fusion.signal import FusionSignalSettings, validate_fusion_signal
 
                 signal_settings = signal_settings or FusionSignalSettings()
-                analysis = validate_fusion_signal(analysis, evidence, genome, signal_path, signal_settings)
+                analysis = validate_fusion_signal(analysis, evidence, genome, signal_path, signal_settings,
+                                                  annotation_transcripts=transcripts)
             logger.info("fusion: %d chains from %d molecules [%s]",
                         len(analysis.chains), len(analysis.reads), elapsed())
             write_fusion_outputs(analysis, genome, publication.work_dir)

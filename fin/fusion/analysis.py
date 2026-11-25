@@ -70,6 +70,9 @@ class EvaluatedPath:
     correction: Optional[PathCorrection]
     validation: TranscriptValidation
     min_mapping_quality: int
+    # "sequence_selection" for the derivations the sequence stage evaluated;
+    # "signal_stage_move" for a path the signal stage moved a junction of
+    origin: str = "sequence_selection"
 
 
 @dataclass(frozen=True)
@@ -276,8 +279,9 @@ def finalize_chains(representatives, audits, settings):
             chain = replace(chain, status="supported_rna_fusion" if chain.coordinate_status == "exact_observed"
                             else "supported_chain_unresolved_coordinates")
         if chain.coordinate_status == "exact_observed":
-            signal_resolved = any(audits[read_id].reason == "signal_resolved_coordinates"
-                                  for read_id in chain.full_support_read_ids)
-            chain = replace(chain, coordinate_status="signal_resolved" if signal_resolved else "sequence_resolved")
+            reasons = {audits[read_id].reason for read_id in chain.full_support_read_ids}
+            chain = replace(chain, coordinate_status="signal_resolved" if "signal_resolved_coordinates" in reasons
+                            else "splice_site_resolved" if "splice_site_corrected" in reasons
+                            else "sequence_resolved")
         output.append(chain)
     return tuple(output)
