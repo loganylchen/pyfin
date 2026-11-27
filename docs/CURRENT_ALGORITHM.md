@@ -342,7 +342,19 @@ convention and was the default before v1.0.
 **No structural decision reads TPM.** The flag changes the reported column and
 the refit diagnostics only.
 
-### 6.2 Default outputs
+### 6.2 Gene ids of novel models
+
+Grouping only, after everything above (`fin/analysis/gene_assignment.py`,
+called from `fin/pipeline/finalize.py`). A novel model takes the gene of an
+annotated transcript it shares an exact junction with (most shared junctions,
+then exonic overlap, then gene id), else of the annotated exons it overlaps
+most on its strand (gene ids the annotation puts on more than one chromosome
+are not offered); the rest are single-linkage groups by same-strand exonic
+overlap, named `novel_gene_<hash of chromosome, strand and member ids>`.
+Applied per model, never through another novel model. No model, coordinate
+or abundance is changed by it.
+
+### 6.3 Default outputs
 
 `assembly.gtf` (abundance as an attribute, no TPM), `scores.tsv` (per
 candidate, including TPM), `junction_support.tsv`, `abundance_refit.json`,

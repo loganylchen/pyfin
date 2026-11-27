@@ -82,6 +82,18 @@ not recorded here.
   `--no-post-selection-refit`, or a quantifier other than `m2_em`, there is
   no refit and at the profile's floor nothing is removed.
 
+- **A novel transcript is grouped with its gene.** Every novel model used to
+  be written as a gene of its own, `gene_id` equal to its `transcript_id`: a
+  new isoform of a known gene was not counted with that gene, and the
+  isoforms of an unannotated locus were as many genes. Now a novel model
+  takes the `gene_id` of the annotated gene it shares a splice junction with,
+  or failing that whose exons it overlaps on its strand (a gene id the
+  annotation puts on several chromosomes is not used), and the remaining
+  novel models are grouped into loci named `novel_gene_<hex>` by same-strand
+  exonic overlap ([`docs/USAGE.md`](docs/USAGE.md) section 3.0). Only the
+  `gene_id` of novel models and the `gene` lines of `assembly.gtf` change;
+  transcripts, coordinates and abundances are the same.
+
 No other change in this release is meant to alter what is assembled. What was
 checked is under "Verification" below; what it does not cover is said there.
 

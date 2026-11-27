@@ -250,7 +250,10 @@ pyfin --profile sirv --m2-metric mean ...
 ### Outputs
 
 - `assembly.gtf` -- the assembled transcripts, each with its abundance,
-  confidence, hard-read count and source (`gtf` or `novel`)
+  confidence, hard-read count and source (`gtf` or `novel`); a novel
+  transcript carries the `gene_id` of the known gene it shares a junction or
+  exons with (genes the annotation puts on several chromosomes excepted), or
+  of a novel locus ([`docs/USAGE.md`](docs/USAGE.md) section 3.0)
 - `scores.tsv` -- one row per model: abundance, read count and `tpm`
   (by default the direct-RNA convention, a share of abundance per million;
   see [`docs/USAGE.md`](docs/USAGE.md) section 3.2)

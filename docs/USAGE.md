@@ -309,6 +309,30 @@ Default assembly outputs land in `--output-dir`:
 [`README.md`](../README.md) and the fusion documents in
 [`README.md` of this directory](README.md).
 
+### 3.0 Which gene a model belongs to
+
+An annotated model keeps the `gene_id` of its annotation. A novel model
+(`transcript_source "novel"`) is grouped as follows, per chromosome and strand:
+
+- **Into a known gene** when it shares an exact splice junction with any
+  annotated transcript of that gene -- with several genes, the one sharing the
+  most junctions, then the larger exonic overlap. A model that shares no
+  junction (a single-exon model, or one whose junctions are all new) goes to
+  the gene whose annotated exons it overlaps most, by at least one base.
+  Every transcript of the annotation counts here, whether or not it was
+  reported for this sample. A gene id that the annotation itself places on
+  more than one chromosome is not used: a gene is written as one record,
+  which cannot span chromosomes.
+- **Into a novel locus** otherwise: novel models connected by same-strand
+  exonic overlap share one `gene_id` of the form `novel_gene_<16 hex>`. A model
+  inside an intron of a gene, or antisense to it, is not that gene.
+
+Without an annotation every model is in a novel locus. The grouping is a
+label: it changes no model, coordinate or abundance, and it is decided per
+model -- a novel model that only overlaps another *novel* model of a known
+gene does not inherit that gene. To count reads per gene, sum `abundance`
+over the `gene_id` column of `scores.tsv`.
+
 ### 3.1 abundance, num_reads and confidence are three different things
 
 - **`abundance`** is fractional. It is the soft, EM-assigned mass: a read

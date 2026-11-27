@@ -569,7 +569,15 @@ def write_gtf(
         gid = qr.gene_id or qr.candidate_id
         genes.setdefault(gid, []).append(qr)
 
-    # Collect all records, sort by (chrom, start)
+    # Collect all records, sort by (chrom, start). The gene record takes its
+    # chromosome and strand from its first transcript by start, and is placed
+    # by that same transcript, so where a gene is written and what it says
+    # agree. A gene is one record: its transcripts are expected on one
+    # chromosome (novel models are only grouped into such genes); a gene the
+    # annotation itself puts on both strands keeps the first transcript's
+    # strand, and every transcript and exon line carries its own.
+    for transcripts in genes.values():
+        transcripts.sort(key=lambda qr: qr.start)
     sorted_genes = sorted(
         genes.items(),
         key=lambda item: (item[1][0].chrom, min(qr.start for qr in item[1])),
@@ -577,7 +585,6 @@ def write_gtf(
 
     lines: List[str] = []
     for gene_id, transcripts in sorted_genes:
-        transcripts.sort(key=lambda qr: qr.start)
         chrom = transcripts[0].chrom
         strand = transcripts[0].strand
         gene_start = min(qr.start for qr in transcripts)

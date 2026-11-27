@@ -65,11 +65,11 @@ def finalize_outputs(
     output_tsv: Optional[str],
     gtf_reader,
 ) -> Dict[str, "object"]:
-    """Resolve gene_ids and write the GTF / TSV / BEDPE outputs; return ``aggregated`` unchanged.
+    """Resolve gene_ids and write the GTF / TSV / BEDPE outputs; return ``aggregated`` (same models, ``gene_id`` set).
 
-    Byte-identical move of the runner's former ``_finalize_and_write`` tail (post-selection): the
-    gene-id resolution loop, the three optional writers, and the final "Pipeline complete" log. No
-    candidate is dropped here.
+    The gene-id resolution (annotated models from their annotation, novel models grouped by
+    ``fin.analysis.gene_assignment``), the three optional writers, and the final "Pipeline
+    complete" log. No candidate is dropped and no model is changed here except its ``gene_id``.
     """
     # Catalog completion (opt-in). Runs BEFORE gene-id resolution so completed
     # entries get the same gene-id treatment as assembled ones, and before the
@@ -100,6 +100,12 @@ def finalize_outputs(
                 qr.gene_id = tx.gene_id
         if not qr.gene_id:
             qr.gene_id = qr.candidate_id
+    # A novel model belongs to the known gene it shares a junction or exons
+    # with, or to a locus of novel models; until here it was a gene of its
+    # own. Grouping only: no model, coordinate or abundance changes.
+    from fin.analysis.gene_assignment import assign_novel_genes
+
+    assign_novel_genes(aggregated, gtf_reader)
 
     # Write GTF output
     if output_gtf:

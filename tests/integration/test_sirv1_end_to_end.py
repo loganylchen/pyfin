@@ -151,6 +151,29 @@ def test_a_gzipped_annotation_gives_the_same_run(default_run, tmp_path):
         assert (tmp_path / "out" / name).read_bytes() == (out / name).read_bytes()
 
 
+def test_novel_models_are_grouped_into_genes(default_run, tmp_path):
+    """A novel isoform belongs to its gene; de novo, the isoforms of a locus are one gene."""
+    out, _log = default_run
+    guided = _transcripts(out / "assembly.gtf")
+    novel = [t for t in guided if t["transcript_source"] == "novel"]
+    assert novel and {t["gene_id"] for t in novel} == {"SIRV1"}
+    assert {r["gene_id"] for r in _scores(out / "scores.tsv")} == {"SIRV1"}
+
+    result = _pyfin(tmp_path / "denovo", gtf=False)
+    assert result.returncode == 0, result.stderr[-3000:]
+    models = _transcripts(tmp_path / "denovo" / "assembly.gtf")
+    assert len(models) > 2 and all(t["transcript_source"] == "novel" for t in models)
+    genes = {}
+    for line in (tmp_path / "denovo" / "assembly.gtf").read_text().splitlines():
+        fields = line.split("\t")
+        if fields[2] == "transcript":
+            genes.setdefault(re.search(r'gene_id "([^"]*)"', fields[8]).group(1), set()).add(fields[6])
+    # the locus has transcripts on both strands: one gene per strand, each named as a novel locus
+    assert len(genes) == 2 and all(g.startswith("novel_gene_") for g in genes)
+    assert sorted(len(strands) for strands in genes.values()) == [1, 1]
+    assert {r["gene_id"] for r in _scores(tmp_path / "denovo" / "scores.tsv")} == set(genes)
+
+
 def _scores(path: Path):
     lines = path.read_text().splitlines()
     header = lines[0].split("\t")
