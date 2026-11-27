@@ -101,6 +101,10 @@ def run_fusion_analysis(bam_path, reference_path, output_dir, *, gtf_path=None,
                 signal_settings = signal_settings or FusionSignalSettings()
                 analysis = validate_fusion_signal(analysis, evidence, genome, signal_path, signal_settings,
                                                   annotation_transcripts=transcripts)
+            if settings.cohort_snap:
+                from fin.fusion.cohort_snap import snap_fusion_breakpoints
+
+                analysis = snap_fusion_breakpoints(analysis, evidence, genome)
             logger.info("fusion: %d chains from %d molecules [%s]",
                         len(analysis.chains), len(analysis.reads), elapsed())
             write_fusion_outputs(analysis, genome, publication.work_dir)

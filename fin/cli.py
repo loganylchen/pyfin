@@ -165,6 +165,7 @@ def _print_all_options(ctx, _param, value):
 @click.option("--flank-bp", default=35, show_default=True, type=click.IntRange(min=12, max=100), help="Fixed-query junction comparison flank (only with --fusion).")
 @click.option("--fusion-junction-tolerance", default=3, show_default=True, type=click.IntRange(min=0, max=20), help="Maximum proposed fusion/internal splice boundary correction in bp; requires read sequence evidence.")
 @click.option("--fusion-signal-junction-rule", "fusion_signal_junction_rule", type=click.Choice(["splice_site", "veto"]), default="splice_site", show_default=True, help="What the signal may do to a fusion molecule's junction coordinates (only with --fusion and a signal). 'splice_site': compare only annotated splice sites and canonical motifs, choose among them or move a junction onto an annotated site, never discard the molecule. 'veto': the earlier rule; any position within the correction tolerance competes and a signal win for another position discards the molecule's path.")
+@click.option("--fusion-cohort-snap/--no-fusion-cohort-snap", "fusion_cohort_snap", default=True, show_default=True, help="Snap a fusion molecule's breakpoint to the placement the other molecules of that fusion edge agree on: a placement moves to a nearby RNA (within --fusion-junction-tolerance on both sides) with >= 2 molecules and more than twice its own, as assembly's junction snap does; placements that give the same sequence are pooled and nobody moves between them. Each moved path must still validate against its read. Only with --fusion.")
 @click.option("--fusion-max-internal-gap-bp", default=30, show_default=True, type=click.IntRange(min=0), help="Reject fusion paths with an internal unmapped read gap >= this many bp; 0 disables this nomination guard, not sequence validation. A gap alone does not identify an adapter.")
 @click.option("--max-reads-per-interval-for-dtw", "max_reads_for_dtw", default=2000, show_default=True, type=int, help="Cap reads per interval for read-to-read DTW (subsample beyond this).")
 @click.option("--min-novel-reads", default=1, show_default=True, type=int, help="Drop novel candidates with fewer supporting reads (after collapsing).")
@@ -343,6 +344,7 @@ def main(
     fusion_junction_tolerance,
     fusion_max_internal_gap_bp,
     fusion_signal_junction_rule,
+    fusion_cohort_snap,
     max_reads_for_dtw,
     min_novel_reads,
     min_abundance,
@@ -853,6 +855,7 @@ def main(
             min_support=min_support, breakpoint_tolerance=max_dist, junction_flank=flank_bp,
             correction_tolerance=fusion_junction_tolerance,
             max_query_gap=fusion_max_internal_gap_bp - 1 if fusion_max_internal_gap_bp else 2147483647,
+            cohort_snap=fusion_cohort_snap,
         )
         fusion_settings.validate()
         fusion_context = FusionPublication(output_dir)

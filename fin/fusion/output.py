@@ -217,4 +217,5 @@ def write_fusion_outputs(analysis, genome, output_dir):
                                      "signal": read.signal, "assembly_junctions": read.assembly_junctions,
                                      "sa_supersessions": list(read.sa_supersessions),
                                      "coverage_domain": list(read.coverage_domain),
-                                     "selected": [asdict(path) for path in read.selected], "evaluated": evaluated}) + "\n")
+                                     "selected": [asdict(path) for path in read.selected], "evaluated": evaluated,
+                                     **({"cohort_snap": read.cohort_snap} if read.cohort_snap else {})}) + "\n")

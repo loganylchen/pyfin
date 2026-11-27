@@ -37,6 +37,31 @@ not recorded here.
   the earlier rule; on that library its 14 tables and FASTAs were
   byte-identical to the previous code's.
 
+- **The molecules of one fusion edge agree on its breakpoint** (`--fusion`;
+  `--no-fusion-cohort-snap` switches it off). One rearrangement gives every
+  molecule the same junction, but where the junction sits in a homopolymer the
+  reads place it a few bases apart. After the signal step a molecule's
+  placement now moves to one within `--fusion-junction-tolerance` that at least
+  two molecules and more than twice its own hold, as assembly's junction snap
+  does; placements spelling the same sequence are pooled, never moved
+  between, and share one decision whether to move, and a moved path must
+  validate again against its read.
+  `fusion_reads.jsonl` records each move (`cohort_snap`), a chain can be
+  `cohort_resolved`. A fused-transcript model that groups nearby placements now
+  takes as its record the member whose RNA most molecules hold (it used to
+  prefer annotation agreement, then length), written at the most canonical of its members'
+  placements that leave its sequence unchanged; this part applies with the
+  snap off too. On MCF7 rep4 run1: 167 models in 127 events became 147 in 119,
+  no molecule was lost, the molecules at their edge's commonest placement went
+  from 59% to 72% (edges with at least five molecules), and RPS6KB1>VMP1 is
+  reported at its GT-AG junction on 111 unique molecules (79 before).
+  BCR-ABL1 on K562 rep4 run1 is unchanged (five molecules). With the snap
+  off, every model keeps its molecules; 19 of MCF7's 167 models and 4 of
+  K562's 69 are written at a different member's placement -- the one most
+  molecules hold, which is usually but not always the canonical one
+  (HBA2:e3 moves from GT-TA to GT-AG, BCAS4:e1>BCAS3:e24 from GT-AC to
+  AG-TT).
+
 No other change in this release is meant to alter what is assembled. What was
 checked is under "Verification" below; what it does not cover is said there.
 
@@ -225,6 +250,19 @@ general rankings.
   read still got its call, the calls equalled a CPU-only run, and the pass was
   back on the GPU for the next batch. After a third fault the process stopped
   building GPU aligners.
+- **The fusion cohort snap**, on eight whole libraries (MCF7, K562 x2,
+  HCT116, H9 x2, HEYA8 x2) against the splice-site output before it: the
+  same sequence-supported molecules on each, every molecule that was on a
+  reported model still on at least one, and 1 to 21 more on one per library;
+  models 167 -> 147 on MCF7, 69 -> 65 on K562 rep4,
+  within two elsewhere; molecules on the known fusions BCAS4>BCAS3
+  316 -> 317, ARFGEF2>SULF2 58 -> 60, RPS6KB1>VMP1 150 -> 151, BCR>ABL1 5 -> 5.
+  With the snap switched off, MCF7 and K562 rep4 give the same models with the
+  same molecules as before; only the record placement of the models listed
+  above differs. Not covered: readings of one fusion further apart than the
+  tolerance remain separate models. On MCF7 one RPS6KB1>VMP1 model, with 24
+  unique molecules, spells three As where the GT-AG junction has five; its
+  donor and acceptor are 4 and 2 bases from the GT-AG placement.
 
 The comparisons with earlier output were made with one set of library
 versions (krill 0.1.5; two of the whole-genome runs were repeated with krill

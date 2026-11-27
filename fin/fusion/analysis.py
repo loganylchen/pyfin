@@ -45,15 +45,23 @@ class FusionSettings:
     # K562 lie within 7 bp of the ends, the internal chrM jumps >= 4,400 bp away.
     circular_contigs: tuple = ("chrM", "MT", "chrMT")
     circular_origin_tolerance_bp: int = 50
+    # snap a molecule's fusion breakpoint to the placement the other molecules
+    # of that fusion edge agree on (fin/fusion/cohort_snap.py); the support
+    # rule is assembly's junction snap: >= min_support molecules and more than
+    # min_ratio times the molecules of the placement being moved
+    cohort_snap: bool = True
+    cohort_snap_min_support: int = 2
+    cohort_snap_min_ratio: float = 2.0
 
     def validate(self):
         import math
 
-        positive = (self.min_support, self.min_arm_bases, self.junction_anchor,
+        positive = (self.min_support, self.min_arm_bases, self.junction_anchor, self.cohort_snap_min_support,
                     self.max_candidate_reads, self.max_segments, self.max_paths,
                     self.max_hits, self.max_windows, self.max_junction_candidates, self.min_clip_bases)
         nonnegative = (self.breakpoint_tolerance, self.correction_tolerance,
-                       self.max_query_gap, self.max_query_overlap, self.min_score_margin)
+                       self.max_query_gap, self.max_query_overlap, self.min_score_margin,
+                       self.cohort_snap_min_ratio)
         if (min(positive) <= 0 or min(nonnegative) < 0
                 or not all(math.isfinite(value) for value in (*positive, *nonnegative,
                                                              self.min_identity, self.min_read_coverage))
@@ -89,6 +97,7 @@ class FusionReadAudit:
     assembly_junctions: Tuple[dict, ...] = ()
     sa_supersessions: Tuple[dict, ...] = ()
     coverage_domain: Tuple[int, int] = (0, 0)
+    cohort_snap: Tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -282,6 +291,7 @@ def finalize_chains(representatives, audits, settings):
             reasons = {audits[read_id].reason for read_id in chain.full_support_read_ids}
             chain = replace(chain, coordinate_status="signal_resolved" if "signal_resolved_coordinates" in reasons
                             else "splice_site_resolved" if "splice_site_corrected" in reasons
+                            else "cohort_resolved" if "cohort_snapped" in reasons
                             else "sequence_resolved")
         output.append(chain)
     return tuple(output)

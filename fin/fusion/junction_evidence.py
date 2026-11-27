@@ -138,7 +138,7 @@ def _correction_records(audit, path, left_arm_index):
         if correction is None:
             # a path the signal stage moved a junction of carries no sequence-stage
             # correction; its derivation is the move, validated anew
-            record["correction_status"] = ("signal_stage_move" if item.origin == "signal_stage_move"
+            record["correction_status"] = (item.origin if item.origin in ("signal_stage_move", "cohort_snap")
                                            else "no_correction_record")
         else:
             record["correction_status"] = correction.status

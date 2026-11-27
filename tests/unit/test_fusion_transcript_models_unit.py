@@ -407,3 +407,211 @@ def test_the_writer_appends_the_event_family_columns_without_moving_any_other(tm
     assert evidence[0]["event_family_id"] == rows[0]["event_family_id"]
     assert evidence[0]["event_family_model_ids"] == [rows[0]["model_id"]]
     assert evidence[0]["event_family_support_read_ids"] == ["r0", "r1"]
+
+
+def test_an_unresolved_group_is_recorded_at_the_placement_most_molecules_hold():
+    # Found on MCF7 RPS6KB1>VMP1: the record of a group of nearby placements was
+    # the LONGEST member, a minority spelling held by molecules that reached
+    # furthest 5'; the published FASTA lost a base at the junction. Annotation
+    # agrees with both placements equally here (neither B entry is annotated).
+    many = [_path(f"M{i}", [("A", "+", [(150, 200), (300, 400)], "A"), ("B", "+", [(510, 600)], "B")])
+            for i in range(3)]
+    longer = [_path(f"L{i}", [("A", "+", [(100, 200), (300, 400)], "A"), ("B", "+", [(512, 600)], "B")])
+              for i in range(2)]
+    bridge = [_path("S", [("A", "+", [(150, 200), (300, 400)], "A"), ("B", "+", [(510, 600)], "B")]),
+              _path("S", [("A", "+", [(100, 200), (300, 400)], "A"), ("B", "+", [(512, 600)], "B")])]
+    molecules = {**{x.read_id: [x] for x in many + longer}, "S": bridge}
+    analysis = _analysis(molecules, list(molecules))
+    models, _ = build_fused_transcript_models(analysis, INDEX, GENOME)
+    assert len(models) == 1
+    model = models[0]
+    assert model.coordinate_status == "unresolved_nearby_placements"
+    assert model.arms[-1].exons[0][0] == 510                      # the placement four molecules hold
+    assert model.arms[0].exons[0][0] == 100                       # the 5' extent still comes from every member
+
+
+def test_extending_the_record_keeps_its_own_internal_splice_coordinates():
+    # Codex's case: the majority wins the record, but the free-end extension
+    # used to copy the longer member's whole exon list, acceptor 312 included
+    many = [_path(f"M{i}", [("A", "+", [(150, 210), (310, 400)], "A"), ("B", "+", [(500, 600)], "B")])
+            for i in range(3)]
+    longer = [_path(f"L{i}", [("A", "+", [(100, 210), (312, 400)], "A"), ("B", "+", [(500, 600)], "B")])
+              for i in range(2)]
+    bridge = [_path("S", [("A", "+", [(150, 210), (310, 400)], "A"), ("B", "+", [(500, 600)], "B")]),
+              _path("S", [("A", "+", [(100, 210), (312, 400)], "A"), ("B", "+", [(500, 600)], "B")])]
+    molecules = {**{x.read_id: [x] for x in many + longer}, "S": bridge}
+    models, _ = build_fused_transcript_models(_analysis(molecules, list(molecules)), INDEX, GENOME)
+    assert len(models) == 1
+    assert models[0].arms[0].exons == ((100, 210), (310, 400))
+
+
+def test_support_outranks_whole_arm_annotation_agreement_for_the_record():
+    # the MCF7 case: the many molecules' A arm is a novel 5' combination
+    # (annotation agrees with one arm), the few molecules one base off read A to
+    # its annotated start (annotation agrees with both); the record is the many's
+    many = [_path(f"M{i}", [("A", "+", [(50, 80), (100, 200), (300, 400)], "A"), ("B", "+", [(510, 600)], "B")])
+            for i in range(3)]
+    few = [_path(f"F{i}", [("A", "+", [(100, 200), (300, 400)], "A"), ("B", "+", [(512, 600)], "B")])
+           for i in range(2)]
+    bridge = [_path("S", [("A", "+", [(50, 80), (100, 200), (300, 400)], "A"), ("B", "+", [(510, 600)], "B")]),
+              _path("S", [("A", "+", [(100, 200), (300, 400)], "A"), ("B", "+", [(512, 600)], "B")])]
+    molecules = {**{x.read_id: [x] for x in many + few}, "S": bridge}
+    models, _ = build_fused_transcript_models(_analysis(molecules, list(molecules)), INDEX, GENOME)
+    assert [m.arms[-1].exons[0][0] for m in models] == [510]
+
+
+def test_spellings_of_one_rna_count_together_and_the_canonical_one_is_the_record():
+    # MCF7 ARFGEF2>SULF2: (exit 200, entry 500) and (201, 501) spell one RNA
+    # because A[200] == B[500]; most molecules hold the first, whose bases read
+    # GG/CA, the second reads GT/AG. Their molecules are one population, and the
+    # record -- and its reported dinucleotides -- should be the canonical spelling.
+    import random
+
+    rng = random.Random(3)
+    a = list(rng.choices("ACGT", k=1000))
+    b = list(rng.choices("ACGT", k=1000))
+    a[200], a[201], a[202] = "G", "G", "T"          # 200: shared base; donor of exit 201 = GT
+    b[498], b[499], b[500] = "C", "A", "G"          # acceptor of entry 501 = AG; of entry 500 = CA
+    genome = {"A": "".join(a), "B": "".join(b)}
+    index = TranscriptIndex([TranscriptModel("A1", "A", "gA", "A", "+", ((40, 120), (150, 201))),
+                             TranscriptModel("B1", "B", "gB", "B", "+", ((501, 600),))])
+    majority = [_path(f"M{i}", [("A", "+", [(100, 120), (150, 200)], "A"), ("B", "+", [(500, 600)], "B")])
+                for i in range(3)]
+    canonical = [_path(f"C{i}", [("A", "+", [(40, 120), (150, 201)], "A"), ("B", "+", [(501, 600)], "B")])
+                 for i in range(2)]
+    bridge = [_path("S", [("A", "+", [(100, 120), (150, 200)], "A"), ("B", "+", [(500, 600)], "B")]),
+              _path("S", [("A", "+", [(40, 120), (150, 201)], "A"), ("B", "+", [(501, 600)], "B")])]
+    molecules = {**{x.read_id: [x] for x in majority + canonical}, "S": bridge}
+    models, _ = build_fused_transcript_models(_analysis(molecules, list(molecules)), index, genome)
+    assert len(models) == 1
+    (breakpoint,) = models[0].breakpoints
+    assert (breakpoint[1], breakpoint[4]) == (201, 501)
+    assert models[0].arms[0].exons[0][0] == 40
+
+
+def _member(model_id, arms):
+    from types import SimpleNamespace
+
+    from fin.fusion.transcript_models import ModelArm, _breakpoints_of
+
+    model_arms = tuple(ModelArm(c, s, tuple(e), None) for c, s, e in arms)
+    return SimpleNamespace(model_id=model_id, arms=model_arms, breakpoints=_breakpoints_of(model_arms))
+
+
+@pytest.mark.parametrize("strand,middle,moved", [("+", [(100, 105)], (106, 111)), ("-", [(106, 111)], (100, 105))])
+def test_a_single_exon_middle_arm_has_both_ends_moved_before_it_is_checked(strand, middle, moved):
+    from fin.fusion.transcript_models import _at_breakpoints
+
+    a = _member("a", [("A", "+", [(10, 50)]), ("B", strand, middle), ("C", "+", [(200, 260)])])
+    exit_, entry = (moved[1], moved[0]) if strand == "+" else (moved[0], moved[1])
+    target = ((a.breakpoints[0][0], 50, "+", "B", entry, strand), ("B", exit_, strand, "C", 200, "+"))
+    shifted = _at_breakpoints(a.arms, target)
+    assert shifted is not None and shifted[1].exons == (moved,)
+
+
+def test_members_with_different_internal_splicing_are_not_one_rna():
+    from fin.fusion.transcript_models import _same_rna
+
+    genome = {"A": "A" * 1000, "B": "A" * 1000}          # every placement spells the same bases
+    a = _member("a", [("A", "+", [(100, 200), (300, 400)]), ("B", "+", [(500, 600)])])
+    b = _member("b", [("A", "+", [(100, 203), (303, 401)]), ("B", "+", [(501, 600)])])
+    same_breakpoints = _member("c", [("A", "+", [(100, 205), (305, 400)]), ("B", "+", [(500, 600)])])
+    truncated = _member("d", [("A", "+", [(320, 401)]), ("B", "+", [(501, 600)])])
+    assert not _same_rna(a, b, genome, {})                 # another intron, though b's breakpoints keep a's bases
+    assert not _same_rna(a, same_breakpoints, genome, {})  # equal breakpoints, another intron
+    assert _same_rna(a, truncated, genome, {})             # a 5'-truncated read of the same structure
+
+
+def test_the_record_keeps_its_structure_and_takes_the_canonical_spelling_of_its_sequence():
+    # MCF7 ARFGEF2>SULF2 as it is: the majority and the GT-AG spelling sit on
+    # different downstream structures (B's second exon starts at 700 vs 702),
+    # so their molecules are not pooled and the majority is the record; its
+    # sequence is unchanged by the GT-AG spelling another member holds, which
+    # is how the record is written
+    import random
+    from dataclasses import replace
+
+    from fin.fusion.transcript_models import model_sequence
+
+    rng = random.Random(3)
+    a = list(rng.choices("ACGT", k=1000))
+    b = list(rng.choices("ACGT", k=1000))
+    a[200], a[201], a[202] = "G", "G", "T"
+    b[498], b[499], b[500] = "C", "A", "G"
+    genome = {"A": "".join(a), "B": "".join(b)}
+    index = TranscriptIndex([TranscriptModel("A1", "A", "gA", "A", "+", ((40, 120), (150, 201))),
+                             TranscriptModel("B1", "B", "gB", "B", "+", ((501, 600), (702, 800)))])
+    major = [("A", "+", [(100, 120), (150, 200)], "A"), ("B", "+", [(500, 600), (700, 800)], "B")]
+    minor = [("A", "+", [(100, 120), (150, 201)], "A"), ("B", "+", [(501, 600), (702, 800)], "B")]
+    molecules = {**{f"M{i}": [_path(f"M{i}", major)] for i in range(3)},
+                 **{f"C{i}": [_path(f"C{i}", minor)] for i in range(2)},
+                 "S": [_path("S", major), _path("S", minor)]}
+    models, _ = build_fused_transcript_models(_analysis(molecules, list(molecules)), index, genome)
+    assert len(models) == 1
+    model = models[0]
+    (breakpoint,) = model.breakpoints
+    assert (breakpoint[1], breakpoint[4]) == (201, 501)              # written at GT-AG
+    assert model.arms[-1].exons[1] == (700, 800)                     # the majority's structure
+    majority_arms = tuple(replace(arm, exons=tuple(e)) for arm, e in zip(model.arms, ([(100, 120), (150, 200)],
+                                                                                       [(500, 600), (700, 800)])))
+    assert model_sequence(model.arms, genome)[0] == model_sequence(majority_arms, genome)[0]
+
+
+def test_a_respelled_record_is_annotated_at_the_placement_it_reports():
+    # the annotation (exon ranks, completion) is resolved for the GT-AG spelling
+    # the record is written at, not for the majority's one-base-over alignment;
+    # otherwise the annotated completion restores the old junction boundary
+    import random
+
+    from fin.fusion.transcript_models import _resolved, completion_exons
+
+    rng = random.Random(3)
+    a = list(rng.choices("ACGT", k=1000))
+    b = list(rng.choices("ACGT", k=1000))
+    a[200], a[201], a[202] = "G", "G", "T"
+    b[498], b[499], b[500] = "C", "A", "G"
+    genome = {"A": "".join(a), "B": "".join(b)}
+    index = TranscriptIndex([TranscriptModel("A1", "A", "gA", "A", "+", ((40, 120), (150, 201))),
+                             TranscriptModel("B1", "B", "gB", "B", "+", ((501, 600), (702, 800)))])
+    major = [("A", "+", [(100, 120), (150, 200)], "A"), ("B", "+", [(500, 600), (700, 800)], "B")]
+    minor = [("A", "+", [(100, 120), (150, 201)], "A"), ("B", "+", [(501, 600), (702, 800)], "B")]
+    molecules = {**{f"M{i}": [_path(f"M{i}", major)] for i in range(3)},
+                 **{f"C{i}": [_path(f"C{i}", minor)] for i in range(2)},
+                 "S": [_path("S", major), _path("S", minor)]}
+    (model,), _ = build_fused_transcript_models(_analysis(molecules, list(molecules)), index, genome)
+    assert model.arms[0].exons[-1] == (150, 201)
+    gene_ids = tuple(arm.resolution.gene_ids for arm in model.arms)
+    assert tuple(arm.resolution for arm in model.arms) == tuple(
+        arm.resolution for arm in _resolved(model.arms, index, gene_ids))
+    assert model.arms[0].resolution.breakpoint_exon_ranks == (("A1", 2),)
+    completion = completion_exons(model)
+    assert completion is None or completion[0][-1] == (150, 201)
+
+
+def test_a_respelled_record_does_not_take_the_id_of_a_model_folded_earlier():
+    # two molecules hold the majority's structure at the canonical spelling: the
+    # same-sequence pass folds that model into the majority's before the group
+    # is built, so a record named after its re-spelled arms would carry the id
+    # of a model that no longer exists (the run failed its own consistency check)
+    import random
+
+    rng = random.Random(3)
+    a = list(rng.choices("ACGT", k=1000))
+    b = list(rng.choices("ACGT", k=1000))
+    a[200], a[201], a[202] = "G", "G", "T"
+    b[498], b[499], b[500] = "C", "A", "G"
+    genome = {"A": "".join(a), "B": "".join(b)}
+    index = TranscriptIndex([TranscriptModel("A1", "A", "gA", "A", "+", ((40, 120), (150, 201))),
+                             TranscriptModel("B1", "B", "gB", "B", "+", ((501, 600), (702, 800)))])
+    major = [("A", "+", [(100, 120), (150, 200)], "A"), ("B", "+", [(500, 600), (700, 800)], "B")]
+    respelled = [("A", "+", [(100, 120), (150, 201)], "A"), ("B", "+", [(501, 600), (700, 800)], "B")]
+    minor = [("A", "+", [(100, 120), (150, 201)], "A"), ("B", "+", [(501, 600), (702, 800)], "B")]
+    molecules = {**{f"M{i}": [_path(f"M{i}", major)] for i in range(3)},
+                 **{f"R{i}": [_path(f"R{i}", respelled)] for i in range(2)},
+                 **{f"C{i}": [_path(f"C{i}", minor)] for i in range(2)},
+                 "S": [_path("S", major), _path("S", minor)]}
+    models, collapsed = build_fused_transcript_models(_analysis(molecules, list(molecules)), index, genome)
+    ids = {m.model_id for m in models}
+    assert all(set(c.compatible_model_ids) <= ids for c in collapsed)
+    record = max(models, key=lambda m: len(m.unique_read_ids))
+    assert (record.breakpoints[0][1], record.breakpoints[0][4]) == (201, 501)

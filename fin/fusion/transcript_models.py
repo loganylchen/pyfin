@@ -885,21 +885,24 @@ def _extend_outer(lead_arm, candidates, first, tolerance):
             best = candidate
     if best.exons == lead_arm.exons:
         return lead_arm
-    exons = list(best.exons)
+    # keep every coordinate of the record's own exons and borrow from the
+    # longer member only what lies beyond the record's free end: its extra
+    # exons, and the outer edge of the exon the record's free-end exon matches
+    # (the fit allows internal coordinates to differ within the tolerance, and
+    # the record's are the ones the population holds)
     plus = best.strand == "+"
-    # the junction-facing boundary is the RECORD's: exit for a first arm,
-    # entry for a last arm; on minus these sit at the opposite genomic end
+    lead, longer = list(_oriented(lead_arm.exons, best.strand)), list(_oriented(best.exons, best.strand))
     if first:
-        if plus:
-            exons[-1] = (exons[-1][0], lead_arm.exons[-1][1])
-        else:
-            exons[0] = (lead_arm.exons[0][0], exons[0][1])
+        offset = len(longer) - len(lead)
+        outer = longer[offset]
+        head = (outer[0], lead[0][1]) if plus else (lead[0][0], outer[1])
+        oriented = longer[:offset] + [head] + lead[1:]
     else:
-        if plus:
-            exons[0] = (lead_arm.exons[0][0], exons[0][1])
-        else:
-            exons[-1] = (exons[-1][0], lead_arm.exons[-1][1])
-    return ModelArm(best.chrom, best.strand, tuple(exons), best.resolution)
+        outer = longer[len(lead) - 1]
+        tail = (lead[-1][0], outer[1]) if plus else (outer[0], lead[-1][1])
+        oriented = lead[:-1] + [tail] + longer[len(lead):]
+    exons = tuple(sorted(oriented))
+    return ModelArm(best.chrom, best.strand, exons, best.resolution)
 
 
 def _aggregate_arms(members, lead, tolerance, index):
@@ -916,6 +919,120 @@ def _aggregate_arms(members, lead, tolerance, index):
     return _resolved(tuple(arms), index, gene_ids)
 
 
+def _at_breakpoints(arms, breakpoints):
+    """`arms` with their junction-facing boundaries moved to `breakpoints`, or None.
+
+    Every boundary is moved first and only then checked: a single-exon middle
+    arm has both of its ends moved, and either move alone may invert it.
+    """
+    out = [list(arm.exons) for arm in arms]
+    for k, (_, exit_, _, _, entry, _) in enumerate(breakpoints):
+        if arms[k].strand == "+":
+            out[k][-1] = (out[k][-1][0], exit_)
+        else:
+            out[k][0] = (exit_, out[k][0][1])
+        if arms[k + 1].strand == "+":
+            out[k + 1][0] = (entry, out[k + 1][0][1])
+        else:
+            out[k + 1][-1] = (out[k + 1][-1][0], entry)
+    if any(start >= end for exons in out for start, end in exons):
+        return None
+    return tuple(replace(arm, exons=tuple(exons)) for arm, exons in zip(arms, out))
+
+
+def _internal_introns(arm):
+    """The arm's introns in transcript order (its junction-facing boundary and free end excluded)."""
+    exons = _oriented(arm.exons, arm.strand)
+    return tuple((a[1], b[0]) if arm.strand == "+" else (b[1], a[0]) for a, b in zip(exons, exons[1:]))
+
+
+def _same_structure(a, b):
+    """Same splice structure apart from the breakpoints and how far each end was read.
+
+    Middle arms must have identical introns; the first arm's introns may be a
+    5' truncation of the other's (a suffix), the last arm's a 3' truncation (a
+    prefix).
+    """
+    if len(a.arms) != len(b.arms):
+        return False
+    n = len(a.arms)
+    for k, (x, y) in enumerate(zip(a.arms, b.arms)):
+        if (x.chrom, x.strand) != (y.chrom, y.strand):
+            return False
+        ix, iy = _internal_introns(x), _internal_introns(y)
+        short, long_ = (ix, iy) if len(ix) <= len(iy) else (iy, ix)
+        if k == 0 and n > 1:
+            if long_[len(long_) - len(short):] != short:
+                return False
+        elif k == n - 1:
+            if long_[:len(short)] != short:
+                return False
+        elif ix != iy:
+            return False
+    return True
+
+
+def _same_rna(a, b, genome, sequences):
+    """Do two members spell the same RNA: the same splice structure, and b's
+    breakpoints leaving a's sequence unchanged within a's own extents (the
+    shared context). `sequences` caches each member's own sequence."""
+    if not _same_structure(a, b):
+        return False
+    if a.breakpoints == b.breakpoints:
+        return True
+    if genome is None:
+        return False
+    moved = _at_breakpoints(a.arms, b.breakpoints)
+    if moved is None:
+        return False
+    if a.model_id not in sequences:
+        sequences[a.model_id] = model_sequence(a.arms, genome)[0]
+    return sequences[a.model_id] != "" and model_sequence(moved, genome)[0] == sequences[a.model_id]
+
+
+def _canonical_spelling(lead, members, genome, index=None):
+    """The record, re-spelled at a canonical placement of the same sequence.
+
+    Spellings of one junction sequence (microhomology) cannot be told apart by
+    the read; the record keeps its own structure and sequence but takes, among
+    the members' placements that leave its sequence unchanged, the one with the
+    most canonical splice dinucleotides -- so a GT-AG junction is not reported
+    as GG-CA because more molecules happened to be aligned one base over. The
+    re-spelled arms are resolved against the annotation again: exon ranks,
+    completions and endpoint statuses must describe the placement reported.
+    """
+    if genome is None:
+        return lead
+    best, best_edges = lead, _canonical_edges(lead, genome)
+    own = None
+    for breakpoints in sorted({m.breakpoints for m in members} - {lead.breakpoints}):
+        moved = _at_breakpoints(lead.arms, breakpoints)
+        if moved is None:
+            continue
+        candidate = replace(lead, arms=moved, breakpoints=breakpoints)
+        edges = _canonical_edges(candidate, genome)
+        if edges <= best_edges:
+            continue
+        if own is None:
+            own = model_sequence(lead.arms, genome)[0]
+        if own and model_sequence(moved, genome)[0] == own:
+            best, best_edges = candidate, edges
+    if best is not lead and index is not None:
+        gene_ids = tuple(arm.resolution.gene_ids for arm in lead.arms)
+        best = replace(best, arms=_resolved(best.arms, index, gene_ids))
+    return best
+
+
+def _canonical_edges(model, genome):
+    if genome is None:
+        return 0
+    from fin.candidates.canonical import MOTIFS_EXTENDED
+    from fin.fusion.junctions import junction_dinucleotides
+
+    return sum(1 for cl, exit_, sl, cr, entry, sr in model.breakpoints
+               if junction_dinucleotides(genome, cl, exit_, sl, cr, entry, sr) in MOTIFS_EXTENDED)
+
+
 def _merge_unresolved_alternatives(models, read_models, final_id, tolerance, index=None, genome=None):
     """Fold placements the evidence itself could not separate.
 
@@ -927,10 +1044,30 @@ def _merge_unresolved_alternatives(models, read_models, final_id, tolerance, ind
     whole group stays within `tolerance` at every corresponding coordinate,
     pairwise across ALL members (a bounded diameter, not single linkage, so
     a bridge molecule cannot chain two distinguishable populations). The
-    record is the placement annotation agrees with on the most arms, then
-    the longest; the others are listed as ``coordinate_alternatives``. The
-    same-sequence status survives only if every member spells the same
-    sequence; otherwise the group is ``unresolved_nearby_placements``.
+    record is the placement most molecules hold -- the molecules of every
+    member that spells the same junction sequence counted together -- then,
+    among spellings of that sequence, the one with canonical splice
+    dinucleotides at its breakpoints, then the member holding most molecules
+    itself, then the one annotation agrees with on the most arms, then the
+    longest; the others are listed as ``coordinate_alternatives``. Members of
+    another splice structure are not pooled, so the record may still sit on a
+    non-canonical spelling of its sequence; it is then re-spelled at the
+    canonical placement of the same sequence that another member holds
+    (`_canonical_spelling`). The same-sequence status survives
+    only if every member spells the same sequence; otherwise the group is
+    ``unresolved_nearby_placements``.
+
+    The record's internal placement becomes the model's breakpoints and FASTA
+    sequence, so it must be the population's placement. Annotation agreement
+    is judged on whole arms -- whether an arm's outer exons match a
+    transcript -- and the longest member is the one whose molecules reached
+    furthest: both favour the few molecules that happened to read an arm to
+    its annotated end, whatever the junction they hold. On MCF7 RPS6KB1>VMP1
+    the 129 molecules at the junction sat in a member whose RPS6KB1 arm is a
+    novel exon combination, and eight molecules one base off it in an
+    annotation-matching one; the record, and the published FASTA, were the
+    eight's. The outer extent is taken from every member anyway
+    (`_aggregate_arms`).
     """
     remaining = list(models)
     merged = []
@@ -954,13 +1091,27 @@ def _merge_unresolved_alternatives(models, read_models, final_id, tolerance, ind
         if len(members) == 1:
             merged.append(head)
             continue
-        members.sort(key=lambda m: (-_annotation_agreement(m),
+        held = {m.model_id: set(m.unique_read_ids) | set(m.compatible_read_ids) for m in members}
+        # molecules of one RNA count together, whichever spelling of it they hold;
+        # between spellings of the winning RNA the canonical one is the record
+        sequences = {}
+        pooled = {m.model_id: set().union(*(held[o.model_id] for o in members
+                                            if o is m or _same_rna(m, o, genome, sequences)))
+                  for m in members}
+        members.sort(key=lambda m: (-len(pooled[m.model_id]),
+                                    -_canonical_edges(m, genome),
+                                    -len(held[m.model_id]),
+                                    -_annotation_agreement(m),
                                     -sum(e - s for arm in m.arms for s, e in arm.exons),
                                     m.breakpoints, m.model_id))
-        lead = members[0]
         member_ids = {m.model_id for m in members}
+        # the identity is the record as chosen; a canonical re-spelling of the
+        # same sequence changes how its breakpoints are written, not which
+        # model it is (a re-spelled record can coincide with a model an
+        # earlier pass already folded away)
+        model_id = _model_id(_aggregate_arms(members, members[0], tolerance, index))
+        lead = _canonical_spelling(members[0], members, genome, index)
         arms = _aggregate_arms(members, lead, tolerance, index)
-        model_id = _model_id(arms)
         for m in members:
             final_id[m.model_id] = model_id
         unique = sorted(r for r, ms in read_models.items() if ms and ms <= member_ids)

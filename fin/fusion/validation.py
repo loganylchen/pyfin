@@ -210,3 +210,15 @@ def validate_stitched_path(path, query, genome, *, min_anchor=12, min_identity=0
         return TranscriptValidation("rejected", "no_forward_template_alignment")
     return max(results, key=lambda result: (result.status == "validated", result.score,
                                             result.query_coverage, result.identity))
+
+
+def revalidate(path, query, genome, settings, domain):
+    """`validate_stitched_path` with the sequence stage's own settings, for a path a later stage moved."""
+    return validate_stitched_path(path, query, genome, min_anchor=settings.junction_anchor,
+                                  min_identity=settings.min_identity, min_coverage=settings.min_read_coverage,
+                                  max_hits=settings.max_hits, domain=domain)
+
+
+def competitive(score, best, margin):
+    """Kept by the sequence selection: equal to the best score, or less than `margin` behind it."""
+    return best is not None and score is not None and (score == best or best - score < margin)

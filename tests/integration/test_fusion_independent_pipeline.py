@@ -132,6 +132,34 @@ def test_the_signal_step_is_given_the_annotation_and_the_settings(tmp_path, monk
     assert sorted(t.transcript_id for t in seen["transcripts"]) == ["A.tx", "B.tx", "C.tx"]
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_cohort_snap_runs_after_the_signal_step_only_when_enabled(tmp_path, monkeypatch, enabled):
+    # the snap must see what the signal step made of the paths, so it runs second
+    from dataclasses import replace as dc_replace
+
+    import fin.fusion.cohort_snap as cohort
+    import fin.fusion.signal as fusion_signal
+
+    bam, reference, fastq, gtf = _inputs(tmp_path)
+    calls = []
+
+    def signal_step(analysis, *args, **kwargs):
+        calls.append("signal")
+        return dc_replace(analysis, signal_status="after_signal")
+
+    def snap(analysis, evidence, genome):
+        calls.append(("cohort", analysis.signal_status))
+        return analysis
+
+    monkeypatch.setattr(fusion_signal, "validate_fusion_signal", signal_step)
+    monkeypatch.setattr(cohort, "snap_fusion_breakpoints", snap)
+    signal = tmp_path / "unused.slow5"
+    signal.write_text("never read: the signal step is replaced\n")
+    run_fusion_analysis(bam, reference, tmp_path / "result", gtf_path=gtf, sequence_path=fastq,
+                        signal_path=signal, settings=FusionSettings(cohort_snap=enabled))
+    assert calls == (["signal", ("cohort", "after_signal")] if enabled else ["signal"])
+
+
 def test_failed_rerun_does_not_expose_previous_fusion_calls(tmp_path):
     output = tmp_path / "output"
     with FusionPublication(output) as publication:

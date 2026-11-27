@@ -39,10 +39,13 @@ def main():
                          "rejects genuine fusions on shorter molecules")
     ap.add_argument("--junction-rule", choices=JUNCTION_RULES, default="splice_site",
                     help="what the signal may do to junction coordinates (only with --signal)")
+    ap.add_argument("--no-cohort-snap", action="store_true",
+                    help="keep every molecule's own breakpoint placement (fin/fusion/cohort_snap.py)")
     a = ap.parse_args()
     t0 = time.time()
     settings = FusionSettings(min_support=a.min_support, min_clip_bases=a.min_clip,
-                              max_candidate_reads=a.max_candidates, min_read_coverage=a.min_read_coverage)
+                              max_candidate_reads=a.max_candidates, min_read_coverage=a.min_read_coverage,
+                              cohort_snap=not a.no_cohort_snap)
     analysis = run_fusion_analysis(
         a.bam, a.reference, a.out, gtf_path=a.gtf, sequence_path=a.fastq,
         settings=settings, threads=a.threads, signal_path=a.signal,

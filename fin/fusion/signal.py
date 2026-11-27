@@ -27,7 +27,7 @@ from fin.fusion.analysis import finalize_chains
 from fin.fusion.chains import coordinate_key
 from fin.fusion.correction import annotated_splice_sites, path_junctions
 from fin.fusion.junctions import evaluate_junction, fusion_motif, move_junction
-from fin.fusion.validation import stitched_template, validate_stitched_path
+from fin.fusion.validation import competitive, stitched_template, validate_stitched_path
 
 
 @dataclass(frozen=True)
@@ -332,9 +332,7 @@ def _splice_site_selection(read, audits, query, genome, settings):
         validation = validate(path)
         if validation.status != "validated" or validation.score is None:
             return validation, "moved_path_not_validated"
-        # competitive exactly as in the sequence selection: equal to the best,
-        # or less than the margin behind it
-        if best is None or (validation.score != best and best - validation.score >= settings.min_score_margin):
+        if not competitive(validation.score, best, settings.min_score_margin):
             return validation, "moved_path_not_competitive"
         return validation, None
 

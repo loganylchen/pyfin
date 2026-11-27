@@ -380,6 +380,24 @@ Rules worth knowing because they change what is reported:
   within +/-3 bp discarded the path, removed the K562 BCR-ABL1 positive
   control and is kept only as `--fusion-signal-junction-rule veto`.
 
+- **Molecules of one edge agree on its breakpoint.** After the signal step,
+  `fin/fusion/cohort_snap.py` moves a molecule's fusion breakpoint to a
+  placement within the correction tolerance that at least two molecules and
+  more than twice its own hold, assembly's junction-snap rule
+  (`fin/pipeline/junction_snap.py`). Same-sequence placements are one class:
+  pooled, never moved between, and decided as a unit -- another class is in
+  reach only if every spelling of this one has one of its spellings within
+  the tolerance (`snap_targets`). Every moved path is validated again and may
+  lose at most 4 + 4k validation score per side moved by k bases. A model
+  grouping nearby placements (`_merge_unresolved_alternatives`) is recorded at
+  the member whose RNA most molecules hold -- members with the same structure
+  and junction sequence (`_same_rna`) pool their molecules; then canonical
+  edges, own support, annotation agreement -- and `_canonical_spelling`
+  writes it at the most canonical member placement that leaves its sequence
+  unchanged, re-resolving the annotation there (the model id stays that of
+  the un-re-spelled record). Its free-end extension keeps the record's own
+  exon coordinates.
+
 Fusion has **not** been benchmarked against any fusion caller.
 
 ---

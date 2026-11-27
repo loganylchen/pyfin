@@ -409,6 +409,28 @@ earlier rule, under which any position within the correction tolerance
 competed and a signal win for another position discarded the path; on a whole
 K562 library that rule removed the BCR-ABL1 positive control.
 This shares the scoring scheme, not assembly's AS-tie gate, candidates or EM.
+
+After the signal step the molecules of one fusion edge are pooled to place
+its breakpoint (the cohort snap, `--no-fusion-cohort-snap` to switch it off).
+One rearrangement gives every molecule the same junction, but their
+placements scatter by a few bases where the junction sits in a homopolymer
+and a read gained or lost a base there. As assembly's junction snap does for
+ordinary junctions, a placement moves to a nearby one (within
+`--fusion-junction-tolerance` on both sides) held by at least two molecules
+and more than twice as many as its own. Placements that give the same
+sequence (microhomology) are pooled, and nobody moves between them; whether
+such an RNA is moved is decided once for all its spellings (only if every one
+of them is within the tolerance of the target), so the decision does not
+depend on how a read's alignment happened to spell it. Each moved path must
+still validate against its read and may lose no more validation score than
+the shift itself costs. A fused-transcript model that groups
+nearby placements takes as its record the member whose RNA most molecules
+hold (molecules of members with the same structure and junction sequence are
+counted together; canonical splice dinucleotides break ties), and writes it
+at the most canonical of its members' placements that leave its sequence
+unchanged, so its breakpoints and FASTA are the population's and a GT-AG
+junction is not reported as GG-CA. This choice of record applies with
+`--no-fusion-cohort-snap` too.
 The standalone API remains sequence-only unless `signal_path` is provided.
 These RNA-level calls do not establish genomic rearrangements.
 

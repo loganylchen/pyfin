@@ -191,3 +191,15 @@ def test_the_fusion_signal_junction_rule_reaches_the_fusion_analysis(invoke, mon
     assert result.exit_code == 0, result.output
     assert seen == ["splice_site", "veto"]
     assert invoke("--no-preflight", "--fusion", "--fusion-signal-junction-rule", "nearest").exit_code != 0
+
+
+def test_the_fusion_cohort_snap_switch_reaches_the_fusion_settings(invoke, monkeypatch):
+    import fin.fusion.pipeline as fusion_pipeline
+
+    seen = []
+    monkeypatch.setattr(fusion_pipeline, "run_fusion_analysis",
+                        lambda *_a, **kwargs: seen.append(kwargs["settings"].cohort_snap))
+    assert invoke("--no-preflight", "--fusion").exit_code == 0
+    _Runner.configs.clear()
+    assert invoke("--no-preflight", "--fusion", "--no-fusion-cohort-snap").exit_code == 0
+    assert seen == [True, False]
