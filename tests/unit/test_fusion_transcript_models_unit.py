@@ -615,3 +615,73 @@ def test_a_respelled_record_does_not_take_the_id_of_a_model_folded_earlier():
     assert all(set(c.compatible_model_ids) <= ids for c in collapsed)
     record = max(models, key=lambda m: len(m.unique_read_ids))
     assert (record.breakpoints[0][1], record.breakpoints[0][4]) == (201, 501)
+
+
+def test_an_arm_no_isoform_fits_is_still_named_after_its_gene():
+    """MCF7 ARFGEF2>SULF2: the SULF2 arm skips an annotated exon, so no SULF2 isoform is
+    compatible and the model read `ARFGEF2:e1>ENSG00000196562.16:?`. The gene is known; its
+    symbol is a label of the gene and is reported whether or not an isoform fits."""
+    from fin.fusion.transcript_models import ARM_LAST, resolve_arm
+
+    index = TranscriptIndex([
+        TranscriptModel("S1", "S.16", "SULF2", "B", "+", ((500, 600), (700, 800), (900, 1000))),
+        TranscriptModel("S2", "S.16", "", "B", "+", ((500, 600), (900, 1000))),
+        TranscriptModel("N1", "N.1", "", "B", "+", ((5000, 5100), (5300, 5400))),
+    ])
+    assert index.gene_names == {"S.16": "SULF2"}
+    skipped = resolve_arm("B", "+", ((550, 600), (900, 960), (2000, 2100)), ARM_LAST, index, ("S.16",))
+    assert skipped.compatible_transcript_ids == () and skipped.match_class == "novel_junction"
+    assert skipped.gene_ids == ("S.16",) and skipped.gene_names == ("SULF2",)
+    nameless = resolve_arm("B", "+", ((5050, 5100), (5200, 5250)), ARM_LAST, index, ("N.1",))
+    assert nameless.gene_ids == ("N.1",) and nameless.gene_names == ()
+    unannotated = resolve_arm("B", "+", ((100000, 100100),), ARM_LAST, index, ())
+    assert unannotated.gene_names == () and unannotated.match_class == "unannotated_locus"
+
+
+def test_the_junction_name_carries_the_symbol_when_the_partner_isoform_is_unresolved(tmp_path):
+    from fin.fusion.transcript_output import _junction_names
+
+    index = TranscriptIndex([
+        TranscriptModel("A1", "A.1", "GENEA", "A", "+", ((100, 200), (300, 400))),
+        TranscriptModel("B1", "B.1", "GENEB", "B", "+", ((500, 600), (700, 800), (900, 1000))),
+    ])
+    # the B arm skips B's middle exon: no B isoform is compatible
+    molecules = {f"m{i}": [_path(f"m{i}", [("A", "+", [(150, 200), (300, 400)], "A.1"),
+                                          ("B", "+", [(500, 600), (900, 950)], "B.1")])] for i in range(3)}
+    models, _ = build_fused_transcript_models(_analysis(molecules, list(molecules)), index, None)
+    (model,) = models
+    assert [list(arm.resolution.gene_names) for arm in model.arms] == [["GENEA"], ["GENEB"]]
+    assert _junction_names(model) == ["GENEA:e2>GENEB:?"]
+
+
+def test_a_label_does_not_hide_an_unnamed_gene_of_the_arm():
+    from types import SimpleNamespace
+
+    from fin.fusion.transcript_output import _gene_label
+
+    def arm(ids, names):
+        return SimpleNamespace(chrom="B", exons=((500, 600),),
+                               resolution=SimpleNamespace(gene_ids=tuple(ids), gene_names=tuple(names)))
+
+    assert _gene_label(arm(["A.1", "B.1"], ["GENEA", "GENEB"])) == "GENEA|GENEB"
+    assert _gene_label(arm(["A.1", "B.1"], ["GENEA"])) == "A.1|B.1"       # B has no symbol
+    assert _gene_label(arm(["A.1", "B.1"], ["SAME"])) == "A.1|B.1"        # one symbol, two genes
+    assert _gene_label(arm(["A.1"], [])) == "A.1"
+    assert _gene_label(arm([], [])) == "B:500-600"
+
+
+def test_one_symbol_per_gene_so_a_compatible_unnamed_gene_is_not_hidden():
+    """Two transcripts of A carry different symbols and B has none: two symbols, two genes,
+    but B is unnamed. The arm must be labelled by its gene ids."""
+    from fin.fusion.transcript_models import ARM_LAST, resolve_arm
+    from fin.fusion.transcript_output import _gene_label
+
+    index = TranscriptIndex([
+        TranscriptModel("A1", "A.1", "ALPHA", "C", "+", ((500, 600), (700, 800))),
+        TranscriptModel("A2", "A.1", "ALPHA-AS", "C", "+", ((500, 600), (700, 900))),
+        TranscriptModel("B1", "B.1", "", "C", "+", ((500, 600), (700, 850))),
+    ])
+    resolution = resolve_arm("C", "+", ((550, 600), (700, 760)), ARM_LAST, index, ("A.1", "B.1"))
+    assert resolution.gene_ids == ("A.1", "B.1") and resolution.gene_names == ("ALPHA",)
+    from types import SimpleNamespace
+    assert _gene_label(SimpleNamespace(chrom="C", exons=((550, 760),), resolution=resolution)) == "A.1|B.1"

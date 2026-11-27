@@ -156,6 +156,16 @@ checked is under "Verification" below; what it does not cover is said there.
   metadata and silently dropped every read's signal.
 - Messages logged by the command itself (the resolved profile, the run
   summary) were not shown when PyFIN was started as `python -m fin.cli`.
+- **A fusion arm is named after its gene even when no isoform of the gene
+  fits it** (`--fusion`). The gene symbol was taken only from annotated
+  transcripts compatible with the arm, so an arm that skips an exon or uses a
+  new junction showed the bare gene id: MCF7's ARFGEF2>SULF2 read
+  `ARFGEF2:e1>ENSG00000196562.16:?`, and more than half of the reported
+  models on our libraries had such an arm. The symbol now comes from the gene:
+  in the `gene_names` and `junction_names` columns of `fusion_models.tsv`,
+  and in the FASTA headers. Which isoforms are compatible, and the exon rank
+  (`?` when none is), are unchanged. A label uses symbols only when every gene
+  of the arm has its own; otherwise it lists the gene ids, as before.
 - **A gzip-compressed annotation is read** (`--gtf annotation.gtf.gz`, the
   form GENCODE and Ensembl distribute). The input checks accepted it and the
   run then stopped with a `UnicodeDecodeError`. Compression is recognised from

@@ -93,6 +93,12 @@ class TranscriptIndex:
         self.bin_size = bin_size
         self.transcripts = tuple(sorted(set(transcripts), key=lambda t: (t.chrom, t.strand, t.gene_id, t.transcript_id)))
         self._bins: Dict[Tuple[str, str, int], set] = defaultdict(set)
+        # a gene's symbol, from any of its transcripts (the smallest when they disagree)
+        names: Dict[str, set] = defaultdict(set)
+        for transcript in self.transcripts:
+            if transcript.gene_name:
+                names[transcript.gene_id].add(transcript.gene_name)
+        self.gene_names = {gene: min(found) for gene, found in names.items()}
         for index, transcript in enumerate(self.transcripts):
             for start, end in transcript.exons:
                 for bucket in range(start // bin_size, (end - 1) // bin_size + 1):
@@ -265,7 +271,10 @@ def resolve_arm(chrom, strand, exons_ascending, role, index: TranscriptIndex, ge
             klass = "novel_combination_of_known_junctions"
         else:
             klass = "single_exon_unresolved"
-        return ArmResolution(role, klass, (), tuple(gene_ids), (), (), (), ())
+        # no isoform fits, but the arm lies in these genes: name them all the same
+        # (a symbol is a label of the gene, not a claim about the isoform)
+        names = tuple(sorted({index.gene_names[g] for g in gene_ids if g in index.gene_names}))
+        return ArmResolution(role, klass, (), tuple(gene_ids), names, (), (), ())
     compatible.sort(key=lambda item: item[0].transcript_id)
     order = {"arm_fsm": 0, "arm_ism_3p": 1, "arm_ism_5p": 1, "arm_ism_both": 2}
     tightest = min(order[k] for _, _, k in compatible)
@@ -288,10 +297,13 @@ def resolve_arm(chrom, strand, exons_ascending, role, index: TranscriptIndex, ge
             full = next((e for e in transcript.exons if e[0] <= receiving[0] and receiving[1] <= e[1]), None)
             if full is not None:
                 entry_ranks.append((transcript.transcript_id, transcript.exon_rank(full)))
+    compatible_genes = sorted({t.gene_id for t, _, _ in compatible})
     return ArmResolution(
         role, match_class, tuple(t.transcript_id for t, _, _ in compatible),
-        tuple(sorted({t.gene_id for t, _, _ in compatible})),
-        tuple(sorted({t.gene_name for t, _, _ in compatible if t.gene_name})),
+        tuple(compatible_genes),
+        # one symbol per gene, the index's, so that as many symbols as genes
+        # means every gene is named (transcripts of one gene may disagree)
+        tuple(sorted({index.gene_names[g] for g in compatible_genes if g in index.gene_names})),
         completion, tuple(t.transcript_id for t, _, _ in compatible) if completion else (),
         tuple(exit_ranks), tuple(entry_ranks),
     )

@@ -53,8 +53,17 @@ def _token(value):
 
 
 def _gene_label(arm):
-    names = arm.resolution.gene_names or arm.resolution.gene_ids or ()
-    return "|".join(names) if names else f"{arm.chrom}:{arm.exons[0][0]}-{arm.exons[-1][1]}"
+    """Symbols when every gene of the arm has its own, else the gene ids.
+
+    A label must not look more specific than the assignment: an arm in two
+    overlapping genes of which only one has a symbol is labelled by both ids,
+    not by the one symbol (and two genes sharing a symbol are told apart)."""
+    names, ids = arm.resolution.gene_names, arm.resolution.gene_ids
+    if names and (not ids or len(names) == len(ids)):
+        labels = names
+    else:
+        labels = ids or names
+    return "|".join(labels) if labels else f"{arm.chrom}:{arm.exons[0][0]}-{arm.exons[-1][1]}"
 
 
 def _breakpoint_label(model):
