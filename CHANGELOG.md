@@ -156,6 +156,19 @@ checked is under "Verification" below; what it does not cover is said there.
   metadata and silently dropped every read's signal.
 - Messages logged by the command itself (the resolved profile, the run
   summary) were not shown when PyFIN was started as `python -m fin.cli`.
+- **The fusion candidate limit is higher and can be set, and the genome
+  search uses up to `--threads` processes** (`--fusion`). The fusion scan
+  stops rather than analyse a subset when it nominates more molecules than
+  its limit, and the limit was 100,000 with no way to change it from the
+  command line. Nominated molecules were 1.2-3.1% of the primary reads in the
+  eight libraries we measured, so a library of a few million reads would have
+  failed -- after the assembly had finished. The default is now 500,000, the
+  limit our whole-library runs were configured with,
+  `--fusion-max-candidate-reads` changes it, and the error names that option.
+  Memory was measured only up to 39,379 nominated molecules (MCF7, in a
+  64 GB job); what the full limit needs is not known. The genome search of
+  the nominated molecules ran in one process; it now forks up to `--threads`
+  workers sharing one index, and the results do not depend on their number.
 - **A fusion arm is named after its gene even when no isoform of the gene
   fits it** (`--fusion`). The gene symbol was taken only from annotated
   transcripts compatible with the arm, so an arm that skips an exon or uses a

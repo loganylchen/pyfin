@@ -166,6 +166,7 @@ def _print_all_options(ctx, _param, value):
 @click.option("--fusion-junction-tolerance", default=3, show_default=True, type=click.IntRange(min=0, max=20), help="Maximum proposed fusion/internal splice boundary correction in bp; requires read sequence evidence.")
 @click.option("--fusion-signal-junction-rule", "fusion_signal_junction_rule", type=click.Choice(["splice_site", "veto"]), default="splice_site", show_default=True, help="What the signal may do to a fusion molecule's junction coordinates (only with --fusion and a signal). 'splice_site': compare only annotated splice sites and canonical motifs, choose among them or move a junction onto an annotated site, never discard the molecule. 'veto': the earlier rule; any position within the correction tolerance competes and a signal win for another position discards the molecule's path.")
 @click.option("--fusion-cohort-snap/--no-fusion-cohort-snap", "fusion_cohort_snap", default=True, show_default=True, help="Snap a fusion molecule's breakpoint to the placement the other molecules of that fusion edge agree on: a placement moves to a nearby RNA (within --fusion-junction-tolerance on both sides) with >= 2 molecules and more than twice its own, as assembly's junction snap does; placements that give the same sequence are pooled and nobody moves between them. Each moved path must still validate against its read. Only with --fusion.")
+@click.option("--fusion-max-candidate-reads", "fusion_max_candidate_reads", default=500000, show_default=True, type=click.IntRange(min=1), help="Most molecules the fusion scan may nominate (only with --fusion). Nominated molecules are about 1-3% of a direct-RNA library's primary reads. Above the limit the fusion analysis stops with an error instead of analysing a subset; the assembly output is already written by then. Memory grows with the limit.")
 @click.option("--fusion-max-internal-gap-bp", default=30, show_default=True, type=click.IntRange(min=0), help="Reject fusion paths with an internal unmapped read gap >= this many bp; 0 disables this nomination guard, not sequence validation. A gap alone does not identify an adapter.")
 @click.option("--max-reads-per-interval-for-dtw", "max_reads_for_dtw", default=2000, show_default=True, type=int, help="Cap reads per interval for read-to-read DTW (subsample beyond this).")
 @click.option("--min-novel-reads", default=1, show_default=True, type=int, help="Drop novel candidates with fewer supporting reads (after collapsing).")
@@ -342,6 +343,7 @@ def main(
     max_dist,
     flank_bp,
     fusion_junction_tolerance,
+    fusion_max_candidate_reads,
     fusion_max_internal_gap_bp,
     fusion_signal_junction_rule,
     fusion_cohort_snap,
@@ -857,6 +859,7 @@ def main(
             correction_tolerance=fusion_junction_tolerance,
             max_query_gap=fusion_max_internal_gap_bp - 1 if fusion_max_internal_gap_bp else 2147483647,
             cohort_snap=fusion_cohort_snap,
+            max_candidate_reads=fusion_max_candidate_reads,
         )
         fusion_settings.validate()
         fusion_context = FusionPublication(output_dir)
@@ -874,6 +877,9 @@ def main(
             has_assembly_support = os.path.isfile(assembly_support) and os.path.isfile(cfg.output_gtf)
             run_fusion_analysis(bam, genome, output_dir, gtf_path=gtf, sequence_path=fastq,
                                 settings=fusion_settings, threads=threads, publication=publication,
+                                # the genome search forks this many workers sharing one index;
+                                # results are consumed in read order, so the count cannot change them
+                                realign_workers=threads,
                                 signal_path=cfg.signal_path,
                                 signal_settings=FusionSignalSettings(
                                     pore=cfg.krill_pore, use_gpu=cfg.use_gpu,

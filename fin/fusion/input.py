@@ -102,7 +102,7 @@ def scan_fusion_bam(
     genes: Optional[GeneIndex] = None,
     *,
     min_soft_clip=250,
-    max_candidate_reads=100000,
+    max_candidate_reads=500000,
     max_segments_per_read=64,
 ) -> FusionInput:
     """Nominate molecules, then retrieve all records including normal competitors.
@@ -151,7 +151,10 @@ def scan_fusion_bam(
                         counts["nominated_first_by_" + route] += 1
                     nominated.add(read_id)
                     if len(nominated) > max_candidate_reads:
-                        raise FusionInputError("candidate read limit exceeded; no complete fusion analysis")
+                        raise FusionInputError(
+                            f"more than {max_candidate_reads} molecules were nominated for fusion "
+                            "analysis; rather than analyse a subset, the analysis stops. Raise the "
+                            "limit with --fusion-max-candidate-reads (memory grows with it)")
         if _snapshot(bam_path) != identity:
             raise FusionInputError("BAM changed during fusion nomination")
         counts["nominated_molecules"] = len(nominated)

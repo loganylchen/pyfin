@@ -124,3 +124,19 @@ def test_chain_level_artifacts_still_report_the_over_split_molecules(published):
     bcr_abl1 = [c for c in chains if "ENSG00000186716" in c["gene_path"] and "ENSG00000097007" in c["gene_path"]]
     assert len(bcr_abl1) >= 4
     assert sum(int(c["full_read_support"]) for c in bcr_abl1) >= 5
+
+
+def test_the_number_of_genome_search_workers_does_not_change_the_result(published, tmp_path):
+    """The command line now forks --threads workers for the genome search."""
+    import hashlib
+
+    out = tmp_path / "workers2"
+    run_fusion_analysis(FIXTURE / "reads.bam", FIXTURE / "reference.fa", out,
+                        gtf_path=FIXTURE / "annotation.gtf", sequence_path=FIXTURE / "reads.fastq",
+                        settings=FusionSettings(), threads=2, realign_workers=2)
+    names = sorted(p.name for p in published.iterdir() if p.name != "fusion_manifest.json")
+    assert names
+    for name in names:
+        one = hashlib.sha256((published / name).read_bytes()).hexdigest()
+        two = hashlib.sha256((out / "fusion" / name).read_bytes()).hexdigest()
+        assert one == two, name

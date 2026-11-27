@@ -468,6 +468,14 @@ reconstructs either FASTA; `fusion_model_evidence.jsonl` carries the read ids;
 a longer model as possible 5' truncations, with the models they could be. See
 `docs/FUSION_TRANSCRIPT_MODELS_2026-09-15.md`.
 
+The genome search of the nominated molecules uses up to `--threads`
+processes sharing one index; their number does not change the result. If
+more than `--fusion-max-candidate-reads` molecules are nominated (default
+500,000; in the eight libraries we measured they were 1.2-3.1% of the
+primary reads), the fusion analysis stops with an error instead of
+analysing a subset; the assembly output is already written by then. Memory
+has been measured up to about 40,000 nominated molecules.
+
 Publication switches the `fusion/` symlink atomically between run-local
 directories. Check `fusion_manifest.json` for `status="complete"` before using
 results. A failed rerun exposes a failed manifest, not the previous calls.

@@ -203,3 +203,18 @@ def test_the_fusion_cohort_snap_switch_reaches_the_fusion_settings(invoke, monke
     _Runner.configs.clear()
     assert invoke("--no-preflight", "--fusion", "--no-fusion-cohort-snap").exit_code == 0
     assert seen == [True, False]
+
+
+def test_the_fusion_candidate_limit_and_workers_reach_the_fusion_analysis(invoke, monkeypatch):
+    import fin.fusion.pipeline as fusion_pipeline
+
+    seen = []
+    monkeypatch.setattr(fusion_pipeline, "run_fusion_analysis",
+                        lambda *_a, **kwargs: seen.append((kwargs["settings"].max_candidate_reads,
+                                                           kwargs["realign_workers"])))
+    assert invoke("--no-preflight", "--fusion").exit_code == 0
+    _Runner.configs.clear()
+    result = invoke("--no-preflight", "--fusion", "--fusion-max-candidate-reads", "1200000", "--threads", "3")
+    assert result.exit_code == 0, result.output
+    assert seen == [(500000, 1), (1200000, 3)]
+    assert invoke("--no-preflight", "--fusion", "--fusion-max-candidate-reads", "0").exit_code != 0

@@ -140,6 +140,22 @@ def test_candidate_limit_does_not_publish_a_prefix(tmp_path):
         scan_fusion_bam(bam, max_candidate_reads=1)
 
 
+def test_the_candidate_limit_error_names_the_option_that_raises_it(tmp_path):
+    bam = tmp_path / "many.bam"
+    _write_bam(bam, [{"name": "one", "cigar": "100M300S"}, {"name": "two", "cigar": "100M300S"}])
+    with pytest.raises(FusionInputError, match="--fusion-max-candidate-reads"):
+        scan_fusion_bam(bam, max_candidate_reads=1)
+
+
+def test_the_default_candidate_limit_is_the_one_whole_libraries_were_validated_with():
+    import inspect
+
+    from fin.fusion.analysis import FusionSettings
+
+    assert FusionSettings().max_candidate_reads == 500000
+    assert inspect.signature(scan_fusion_bam).parameters["max_candidate_reads"].default == 500000
+
+
 def test_file_scan_failure_is_not_reported_as_no_fusions(tmp_path):
     bam = tmp_path / "invalid.bam"
     bam.write_bytes(b"not a BAM")

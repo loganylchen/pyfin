@@ -32,7 +32,11 @@ class FusionSettings:
     min_score_margin: float = 6.0
     max_query_gap: int = 29
     max_query_overlap: int = 10
-    max_candidate_reads: int = 100000
+    # Nominated molecules are 1-3% of a direct-RNA library's primary reads, so
+    # 100,000 failed every library above a few million reads. 500,000 is what
+    # the whole-library validation ran with. Exceeding it fails the analysis
+    # rather than selecting a prefix (fin/fusion/input.py).
+    max_candidate_reads: int = 500000
     max_segments: int = 128
     max_paths: int = 64
     max_hits: int = 32
