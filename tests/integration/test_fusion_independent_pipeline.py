@@ -263,10 +263,20 @@ def test_real_cli_assembly_bytes_match_prechange_baseline_with_fusion_off_and_on
         "scores.tsv": "bcffdbd5c5399898fe73333cc2993acfa908224b24370506d6084ceec980f872",
         "abundance_refit.json": "1cfc99f3b6538d5acd44a5de55bd087fef29191f446fe1b5c69b753d4f4b6a0e",
     }
+    # The real-drna profile now sweeps annotated models the refit left without
+    # mass, and the diagnostics say what the sweep did. Those three fields are
+    # the only bytes that moved: without them the file is the baseline's.
+    sweep = ("post_refit_zero_gtf_dropped", "post_refit_zero_gtf_ids", "output_surviving_candidates")
     for name, expected in baseline.items():
         off = (tmp_path / "off" / name).read_bytes()
         on = (tmp_path / "on" / name).read_bytes()
         assert off == on
+        if name == "abundance_refit.json":
+            refit = json.loads(off)
+            assert refit["post_refit_zero_gtf_dropped"] == 0 and refit["post_refit_zero_gtf_ids"] == []
+            assert refit["output_surviving_candidates"] == refit["surviving_candidates"]
+            off = (json.dumps({k: v for k, v in refit.items() if k not in sweep},
+                              indent=2, sort_keys=True) + "\n").encode()
         assert hashlib.sha256(off).hexdigest() == expected
     with (tmp_path / "on" / "fusion" / "fusions.tsv").open() as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))

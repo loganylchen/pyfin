@@ -1,16 +1,19 @@
 """P0 strict-positive GTF evidence gate (require_gtf_positive_mass).
 
 Contract under test:
-1. Field/CLI default OFF everywhere (no profile enables it); default behavior
-   is byte-identical to before the gate existed.
+1. Field and CLI flag default OFF; the real-drna profiles supply ON (their GTF
+   floor is 1.0, so there the gate adds the post-refit sweep and nothing
+   before it), sirv and custom leave it off.
 2. With the gate ON, a GTF-source model must end the A4 abundance filter with
    EM soft-mass > 0 even when every abundance floor is 0. Zero-mass catalog
    entries are unexpressed pass-through and are dropped, with a dedicated
    ``gtf_zero_mass`` outcome reason when the strict gate (not a floor) is the
    binding constraint.
 3. Novel and fusion semantics are untouched; fusion stays exempt.
-4. validate() fails loudly without a GTF: the gate scores GTF-source models,
-   so requesting it in pure de novo mode is a caller error, never a no-op.
+4. Without a GTF: an EXPLICIT request fails loudly in validate() -- the gate
+   scores GTF-source models, so asking for it de novo is a caller error, never
+   a no-op -- while the PROFILE's value steps aside, a de novo run under the
+   shipped profile being an ordinary run.
 """
 
 from __future__ import annotations
@@ -71,9 +74,27 @@ class TestDefaults:
         )
         assert opt.default is False
 
-    def test_no_profile_enables_it(self):
+    def test_only_the_real_drna_profiles_enable_it(self):
         for name, values in PIPELINE_PROFILES.items():
-            assert "require_gtf_positive_mass" not in values, name
+            if name.startswith("real-drna"):
+                assert values["require_gtf_positive_mass"] is True, name
+            else:
+                assert "require_gtf_positive_mass" not in values, name
+
+    def test_under_the_profile_floor_the_pre_refit_half_adds_nothing(self):
+        """The profile's GTF floor is 1.0: a model at or above it already has
+        mass, so what the profile gains from this gate is the post-refit sweep."""
+        assert PIPELINE_PROFILES["real-drna"]["min_gtf_abundance"] >= 1.0
+        on = _cfg(require_gtf_positive_mass=True, min_gtf_abundance=1.0, min_abundance=1.0)
+        off = _cfg(require_gtf_positive_mass=False, min_gtf_abundance=1.0, min_abundance=1.0)
+        models = lambda: {
+            "g0": _qr("g0", "gtf", 0.0), "g05": _qr("g05", "gtf", 0.5),
+            "g1": _qr("g1", "gtf", 1.0), "g7": _qr("g7", "gtf", 7.0),
+            "n2": _qr("n2", "novel", 2.0),
+        }
+        kept_on, _ = select_global(on, models(), lambda a: a)
+        kept_off, _ = select_global(off, models(), lambda a: a)
+        assert set(kept_on) == set(kept_off) == {"g1", "g7", "n2"}
 
     def test_default_off_keeps_zero_mass_gtf(self):
         """Backward compatibility: without the gate, floors=0 keeps GTF zeros."""
@@ -87,6 +108,36 @@ class TestDefaults:
 
 
 class TestValidation:
+    def test_the_profile_value_steps_aside_in_a_de_novo_run(self, tmp_path):
+        """A de novo run under the shipped profile is an ordinary run: there is
+        no annotated model to gate, so the profile's value is dropped, not an error."""
+        bam = tmp_path / "x.bam"
+        bam.write_bytes(b"")
+        cfg = PipelineConfig(bam_path=str(bam), profile="real-drna",
+                             **PIPELINE_PROFILES["real-drna"])
+        assert cfg.require_gtf_positive_mass is True
+        cfg.validate()
+        assert cfg.require_gtf_positive_mass is False
+
+    def test_an_explicit_request_under_the_profile_still_needs_the_annotation(self, tmp_path):
+        bam = tmp_path / "x.bam"
+        bam.write_bytes(b"")
+        cfg = PipelineConfig(bam_path=str(bam), profile="real-drna",
+                             profile_overrides=("require_gtf_positive_mass",),
+                             **PIPELINE_PROFILES["real-drna"])
+        with pytest.raises(ValueError, match="require_gtf_positive_mass requires --gtf"):
+            cfg.validate()
+
+    def test_the_profile_value_holds_with_an_annotation(self, tmp_path):
+        bam = tmp_path / "x.bam"
+        bam.write_bytes(b"")
+        gtf = tmp_path / "a.gtf"
+        gtf.write_text("")
+        cfg = PipelineConfig(bam_path=str(bam), gtf_path=str(gtf), profile="real-drna",
+                             **PIPELINE_PROFILES["real-drna"])
+        cfg.validate()
+        assert cfg.require_gtf_positive_mass is True
+
     def test_requires_gtf(self, tmp_path):
         bam = tmp_path / "x.bam"
         bam.write_bytes(b"")

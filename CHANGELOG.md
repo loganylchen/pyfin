@@ -62,6 +62,26 @@ not recorded here.
   (HBA2:e3 moves from GT-TA to GT-AG, BCAS4:e1>BCAS3:e24 from GT-AC to
   AG-TT).
 
+- **An annotated model that ends with no read mass is no longer reported.**
+  Which models are kept is decided before the final abundance refit; the
+  refit then renormalises every read over the kept models and can move all of
+  a model's mass to its siblings. That model was still written, with
+  `abundance "0.0000"` and `num_reads "0"`: about ten annotated models per
+  library on our whole-genome runs with the full annotation, never a novel
+  one, none without an annotation. Under `real-drna` and
+  `real-drna-precision` such a model is now removed after the refit
+  (`require_gtf_positive_mass` is part of the profile;
+  `--no-require-gtf-positive-mass` keeps the old output). No other model's
+  abundance changes, and `abundance_refit.json` gains three fields saying how
+  many were removed. A model the refit leaves with a positive mass below the
+  floor is still reported: the floors apply before the refit. This describes
+  the profile as shipped. The gate also requires positive mass *before* the
+  refit, which the profile's floor of 1.0 already does; with
+  `--min-gtf-abundance 0` that half now acts, and an annotated candidate
+  without any read mass is no longer passed through. With
+  `--no-post-selection-refit`, or a quantifier other than `m2_em`, there is
+  no refit and at the profile's floor nothing is removed.
+
 No other change in this release is meant to alter what is assembled. What was
 checked is under "Verification" below; what it does not cover is said there.
 

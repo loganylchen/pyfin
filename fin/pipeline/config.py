@@ -79,6 +79,18 @@ PIPELINE_PROFILES: dict[str, dict[str, object]] = {
         # and no cell degrades anywhere: the pass only removes models that
         # duplicate another model's structural match.
         "snap_merge_chain": True,
+        # An annotated model is reported only with read mass, before AND after
+        # the refit. Selection is frozen on the pre-refit abundance, and the
+        # refit then renormalises every read over the survivors: it can move
+        # all of a survivor's mass to its siblings, and that survivor was then
+        # written with abundance 0.0000 and no read -- on the whole-genome
+        # campaign about ten annotated models per library at `full` (145 over
+        # 15 libraries; 146 at c_jitter50, 58 at p50, none de novo, never a
+        # novel model). With the profile's GTF floor at 1.0 the pre-refit half
+        # of this gate changes nothing; the post-refit sweep removes exactly
+        # those rows, which hold no mass and no read, so no other model's
+        # abundance moves. Without an annotation the setting steps aside.
+        "require_gtf_positive_mass": True,
         # Let a gate-dropped annotated model back in when >= 3 reads are
         # compatible with its chain (exact, or the strand-aware 3' suffix that
         # dRNA 5'-degradation produces) AND no observed junction contradicts
@@ -276,7 +288,7 @@ class PipelineConfig:
     junction_correction_runner_up_margin: float = 10.0  # In a K-way ballot the best alternative must also beat the SECOND-best alternative by this many NLL units; two indistinguishable alternatives -> abstain.
     junction_correction_new_chain_min_reads: int = 2  # Distinct reads that must propose EXACTLY the same corrected full chain before a NEW candidate is instantiated (an existing candidate only gains support from one).
     junction_correction_margin: float = 10.0  # Minimum NLL advantage (own - best alternative) before a read proposes a correction. Measured on SIRV: margin 0 manufactures FP chains (298 new chains, 0 TP in one p00 cell); 10 is the pre-registered validation setting.
-    require_gtf_positive_mass: bool = False  # P0 strict-positive GTF evidence gate: a GTF-source model must carry EM soft-mass > 0 to survive selection, even when every abundance floor is 0 (zero-mass catalog entries are treated as unexpressed and dropped, never passed through). Opt-in; no profile enables it. Novel/fusion semantics unchanged; fusion stays exempt. Requires gtf_path (validate()).
+    require_gtf_positive_mass: bool = False  # P0 strict-positive GTF evidence gate: a GTF-source model must carry EM soft-mass > 0 to survive selection, even when every abundance floor is 0 (zero-mass catalog entries are treated as unexpressed and dropped, never passed through). The real-drna profiles enable it (the post-refit sweep is what it adds there: their GTF floor already exceeds 0); sirv and custom leave it off. Novel/fusion semantics unchanged; fusion stays exempt. Needs gtf_path: profile-implied it steps aside in a de novo run, requested explicitly it is an error (validate()).
     # Minimum isoform fraction (locus-relative abundance) FILTER. Drop a NOVEL
     # multi-exon transcript whose abundance is below this fraction of the
     # dominant transcript in its persisted splice family. This is the standard
@@ -1299,11 +1311,18 @@ class PipelineConfig:
         if getattr(self, "require_gtf_positive_mass", False) and not getattr(
             self, "gtf_path", ""
         ):
-            raise ValueError(
-                "require_gtf_positive_mass requires --gtf: the strict-"
-                "positive gate scores GTF-source models and without an "
-                "annotation there are none to gate"
-            )
+            # Same contract as the other profile-supplied settings: the
+            # profile's value steps aside where it has nothing to act on (a de
+            # novo run has no annotated model to gate), an explicit request is
+            # an error rather than a silent no-op.
+            if self._profile_implied("require_gtf_positive_mass"):
+                self.require_gtf_positive_mass = False
+            else:
+                raise ValueError(
+                    "require_gtf_positive_mass requires --gtf: the strict-"
+                    "positive gate scores GTF-source models and without an "
+                    "annotation there are none to gate"
+                )
         if getattr(self, "assignment_channels", "none") not in ("none", "tes", "ends"):
             raise ValueError(f"unknown assignment_channels: {self.assignment_channels!r}")
         if (getattr(self, "assignment_channels", "none") != "none"

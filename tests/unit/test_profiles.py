@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from fin.cli import main
@@ -345,10 +346,14 @@ def test_no_profile_value_is_silently_dropped_on_the_way_to_the_runner(
     from fin.pipeline.config import PIPELINE_PROFILES
 
     transformed = {"m2_metric"}
+    # with an annotation: one profile key (require_gtf_positive_mass) steps
+    # aside in a de novo run by design, which the tests below pin
+    gtf = tmp_path / "annotation.gtf"
+    gtf.write_text("")
     for name, values in PIPELINE_PROFILES.items():
         if not values:
             continue
-        cfg, _ = _invoke(monkeypatch, tmp_path, "--profile", name)
+        cfg, _ = _invoke(monkeypatch, tmp_path, "--profile", name, "--gtf", str(gtf))
         for key, want in values.items():
             if key in transformed:
                 continue
@@ -358,3 +363,54 @@ def test_no_profile_value_is_silently_dropped_on_the_way_to_the_runner(
                 f"then dropped somewhere between resolve_profile_values and "
                 f"PipelineConfig"
             )
+
+
+# --- an annotated model is reported only with read mass, as a profile default --
+
+
+def _gtf_arg(tmp_path):
+    gtf = tmp_path / "annotation.gtf"
+    gtf.write_text("")
+    return ("--gtf", str(gtf))
+
+
+def test_the_positive_mass_gate_is_on_by_default_with_an_annotation(monkeypatch, tmp_path):
+    cfg, output = _invoke(monkeypatch, tmp_path, *_gtf_arg(tmp_path))
+    assert cfg.require_gtf_positive_mass is True
+    assert "require_gtf_positive_mass" not in cfg.profile_overrides
+    manifest = json.loads((output / "run_manifest.json").read_text())
+    assert manifest["config"]["require_gtf_positive_mass"] is True
+
+
+def test_the_positive_mass_gate_steps_aside_in_a_de_novo_run(monkeypatch, tmp_path):
+    cfg, output = _invoke(monkeypatch, tmp_path)
+    assert cfg.require_gtf_positive_mass is False
+    manifest = json.loads((output / "run_manifest.json").read_text())
+    assert manifest["config"]["require_gtf_positive_mass"] is False
+
+
+def test_the_positive_mass_gate_can_be_switched_off_against_the_profile(monkeypatch, tmp_path):
+    cfg, _ = _invoke(monkeypatch, tmp_path, *_gtf_arg(tmp_path), "--no-require-gtf-positive-mass")
+    assert cfg.require_gtf_positive_mass is False
+    assert "require_gtf_positive_mass" in cfg.profile_overrides
+
+
+def test_the_precision_profile_inherits_the_positive_mass_gate(monkeypatch, tmp_path):
+    cfg, _ = _invoke(monkeypatch, tmp_path, *_gtf_arg(tmp_path), "--profile", "real-drna-precision")
+    assert cfg.require_gtf_positive_mass is True
+
+
+@pytest.mark.parametrize("profile", ["sirv", "custom"])
+def test_the_other_profiles_leave_the_positive_mass_gate_off(monkeypatch, tmp_path, profile):
+    cfg, _ = _invoke(monkeypatch, tmp_path, *_gtf_arg(tmp_path), "--profile", profile)
+    assert cfg.require_gtf_positive_mass is False
+
+
+def test_requesting_the_positive_mass_gate_without_an_annotation_is_refused(monkeypatch, tmp_path):
+    import fin.pipeline.runner as runner_module
+
+    monkeypatch.setattr(runner_module, "PipelineRunner", _FakePipelineRunner)
+    args, _ = _required_args(tmp_path)
+    result = CliRunner().invoke(main, [*args, "--require-gtf-positive-mass"])
+    assert result.exit_code != 0
+    assert "require_gtf_positive_mass requires --gtf" in result.output

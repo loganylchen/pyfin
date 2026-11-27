@@ -17,7 +17,7 @@ the manifest is right -- it records what a given run resolved.
 
 ## 0. The production profile
 
-`real-drna` sets 27 keys explicitly (`fin/pipeline/config.py`); everything
+`real-drna` sets 28 keys explicitly (`fin/pipeline/config.py`); everything
 else is the raw default. The ones that shape the result:
 
 | Setting | Value | What it turns on |
@@ -34,6 +34,7 @@ else is the raw default. The ones that shape the result:
 | `junction_snap` (+ `snap_merge_chain`) | on | novel junctions snap to stronger observations |
 | `post_selection_refit` | on | abundance is re-fit over survivors |
 | `min_abundance` / `min_gtf_abundance` | 1.0 / 1.0 | soft-mass floors |
+| `require_gtf_positive_mass` | on | an annotated model the refit leaves without mass is not reported (§6) |
 | `strict_novel_abundance_floor` | on | novel floor is strict `>`, not `>=` |
 | `min_isoform_fraction` | 0.01 | minor-isoform suppression for novel |
 | `drop_mono_exon_novel` + `min_mono_exon_reads` | on, 5 | weak novel single-exon suppression |
@@ -126,7 +127,7 @@ interval selection (§5.2).
   repaired by the later junction snap -- it no longer exists.
 - **Junction dominance** is an additional conditional branch
   (`fin/pipeline/runner.py:838`) and is **off** by default
-  (`fin/pipeline/config.py:1003`).
+  (`fin/pipeline/config.py:1017`).
 
 **The junction registry records evidence; it is not a third gate.** No gate
 re-reads the serialised `junction_support.tsv`. But the in-memory
@@ -205,7 +206,7 @@ These are different and the distinction matters when reading a run:
 | a sequence krill cannot take (other bases, shorter than the k-mer) | the poly(A) estimate leaves out a read whose own sequence is such, the junction scoring a tied read whose candidate slices are; that read has no poly(A) call, or abstains on the signal (`fin/scoring/polya.py:68`) |
 | a read whose signal krill rejects (empty, a non-positive range or sampling rate) | the call is halved until that read stands alone; it gets no poly(A) call and abstains on the signal, the others keep their batch results (`fin/scoring/krill_aligner.py:312`) |
 
-The CLI requiring `--signal` (`fin/cli.py:505`) does not mean every read has
+The CLI requiring `--signal` (`fin/cli.py:510`) does not mean every read has
 usable signal evidence, and a signal failure does not generally abort the run.
 
 ---
@@ -241,7 +242,7 @@ only if" would be too absolute.
 
 **The shipped default adds a conditional exemption on top of that rule, and
 the rule alone no longer describes production.** `real-drna` sets
-`m2_support_gate_attest_reads = 1` (`fin/pipeline/config.py:137`), and
+`m2_support_gate_attest_reads = 1` (`fin/pipeline/config.py:149`), and
 selection subtracts qualifying annotated candidates from the drop set
 (`fin/pipeline/selection.py:362`):
 
@@ -263,7 +264,7 @@ selection subtracts qualifying annotated candidates from the drop set
    finish near the TES. No per-read indel-cleanliness requirement applies by
    default (`fin/candidates/discovery.py:157`, `:230`).
 4. **The veto is `novel`, not merely `jitter`,** with a 10 bp window
-   (`fin/pipeline/config.py:478`, `fin/scoring/m2_junction_nll.py:522`). An
+   (`fin/pipeline/config.py:492`, `:498`; `fin/scoring/m2_junction_nll.py:522`). An
    exemption is refused when:
    - an unobserved candidate junction has an observed neighbour within the
      window on **both** boundaries; or
@@ -306,13 +307,34 @@ selection subtracts qualifying annotated candidates from the drop set
 4. **Post-selection refit** (on): abundance is re-fit over the survivor set,
    redistributing the mass of dropped candidates and reporting what was
    orphaned.
+5. **Zero-mass sweep** (on with an annotation): selection was decided on the
+   pre-refit abundance, and the refit can move all of an annotated survivor's
+   mass to its siblings. Such a survivor holds no mass and no read; it is
+   removed after the refit (`fin/pipeline/selection.py:755`, called from
+   `fin/pipeline/runner.py:523`), and `abundance_refit.json` records how many
+   (`post_refit_zero_gtf_dropped`). No other model's abundance moves. A
+   survivor the refit leaves with a positive mass below the floor stays:
+   the floors are applied before the refit only. In a de novo run the setting
+   steps aside (`fin/pipeline/config.py`, `validate`).
+
+   That is the whole effect **with the profile's other values unchanged**. The
+   setting is a gate with two halves, and overrides expose the other one:
+   - `--min-gtf-abundance 0`: the first half now acts in global selection --
+     an annotated candidate with zero pre-refit mass is dropped there, where
+     a zero floor alone would have passed it through.
+   - `--no-post-selection-refit`, or a quantifier other than `m2_em` (which
+     disables the refit): the gate stays on. There is no refit to empty a
+     survivor, so at the profile's floor it removes nothing; the sweep still
+     runs after the junction snap, and `abundance_refit.json` does not get
+     the sweep's three fields.
+   - `--no-require-gtf-positive-mass` switches both halves off.
 
 ### 6.1 Quantification and TPM
 
 Abundance is the fractional EM mass. `num_reads` is the hard argmax count.
 TPM by default is the direct-RNA convention, a million-sum share of abundance:
 `TPM = 1e6 * abundance / sum(abundances)` (`tpm_length_normalize=False`,
-`fin/pipeline/config.py:511`; `fin/analysis/quantification.py:554`). It is not
+`fin/pipeline/config.py:525`; `fin/analysis/quantification.py:554`). It is not
 generally the raw abundance. `--tpm-length-normalize` **divides abundance by
 transcript length** before the million-sum, which is the short-read
 convention and was the default before v1.0.
@@ -327,7 +349,7 @@ candidate, including TPM), `junction_support.tsv`, `abundance_refit.json`,
 `run_manifest.json`, `run_summary.json` (written last, by the command line),
 and a folded-TSS recovery report where applicable
 (`fin/pipeline/runner.py:353`, `:364`, `:543`; the manifest at
-`fin/cli.py:840`, the summary at `fin/cli.py:884`). Artifacts
+`fin/cli.py:845`, the summary at `fin/cli.py:891`). Artifacts
 are conditional -- an empty or failed run does not produce all of them. Field
 definitions are in [`USAGE.md`](USAGE.md).
 
@@ -336,7 +358,7 @@ definitions are in [`USAGE.md`](USAGE.md).
 ## 7. Independent fusion analysis (`--fusion`, opt-in)
 
 Fusion runs **after an unchanged assembly** and writes to its own directory.
-`fin/cli.py:650` passes `fusion_enabled=False` to the assembly config, so the
+`fin/cli.py:655` passes `fusion_enabled=False` to the assembly config, so the
 old coupled path is unreachable from the CLI and the assembly GTF never
 contains a fusion transcript.
 
@@ -410,12 +432,12 @@ misdescribe this pipeline. Under `real-drna` the following are **not** active:
 | Option | Default |
 |---|---|
 | `max_soft_mass_ratio`, `min_fulllen_fraction`, `min_polya5p_reads` | disabled by the profile |
-| `junction_dominance_filter` | off (`fin/pipeline/config.py:1003`) |
+| `junction_dominance_filter` | off (`fin/pipeline/config.py:1017`) |
 | `m2_support_gate_gtf_exempt` | `False` -- a *different* mechanism from §5.2 attestation |
-| `read_extent_mode_tol_bp` | 0 -- ends use the outward extreme, not a mode (`:566`) |
-| `tss_contradiction_min_share`, `tss_contradiction_auto_gate`, both distance floors | 0 / off (`:567`, `:582`) |
+| `read_extent_mode_tol_bp` | 0 -- ends use the outward extreme, not a mode (`:580`) |
+| `tss_contradiction_min_share`, `tss_contradiction_auto_gate`, both distance floors | 0 / off (`:581`, `:582`, `:596`, `:597`) |
 | `m2_scramble_seed` | 0 -- no signal-score permutation |
-| `selection_audit` | off -- candidate-fate tracing is opt-in (`:1078`) |
+| `selection_audit` | off -- candidate-fate tracing is opt-in (`:1092`) |
 | `denovo_graph` | off, **and unreachable under production discovery** (`fin/candidates/discovery.py:1041` returns first) |
 | `--fusion` | off |
 
