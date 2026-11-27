@@ -169,7 +169,7 @@ run in which that number is zero scored no splice junction with the signal.
 | Alignments | `--bam` | reads aligned to the **genome** with a splice-aware preset, coordinate-sorted and indexed |
 | Genome | `--genome` | the FASTA the reads were aligned to |
 | Raw signal | `--signal` | SLOW5 or BLOW5 of the same reads |
-| Annotation | `--gtf` | optional; same assembly and contig names as the BAM |
+| Annotation | `--gtf` | optional; same assembly and contig names as the BAM; plain or gzipped |
 | Reads | `--fastq` | optional; only `--fusion` uses it |
 
 ```bash

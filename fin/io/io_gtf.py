@@ -265,7 +265,10 @@ class GTFReader:
     def open(self):
         """Open GTF/GFF file"""
         try:
-            self._file = open(self.file_path, 'r')
+            from fin.utils.textio import open_text
+
+            # GENCODE and Ensembl ship the annotation gzipped
+            self._file = open_text(self.file_path)
             logger.info(f"Opened GTF/GFF file: {self.file_path}")
         except Exception as e:
             logger.error(f"Failed to open GTF/GFF file {self.file_path}: {e}")

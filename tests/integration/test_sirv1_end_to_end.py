@@ -138,6 +138,19 @@ def test_resource_settings_do_not_move_the_assembly(default_run, tmp_path, extra
         assert summaries[0][key] == summaries[1][key]
 
 
+def test_a_gzipped_annotation_gives_the_same_run(default_run, tmp_path):
+    """GENCODE ships `.gtf.gz`: the input check accepted it and the pipeline then crashed."""
+    import gzip
+
+    out, _log = default_run
+    gz = tmp_path / "annotation.gtf.gz"
+    gz.write_bytes(gzip.compress((DATA / "annotation.gtf").read_bytes()))
+    result = _pyfin(tmp_path / "out", "--gtf", str(gz), gtf=False)
+    assert result.returncode == 0, result.stderr[-3000:]
+    for name in ("assembly.gtf", "scores.tsv", "junction_support.tsv"):
+        assert (tmp_path / "out" / name).read_bytes() == (out / name).read_bytes()
+
+
 def _scores(path: Path):
     lines = path.read_text().splitlines()
     header = lines[0].split("\t")

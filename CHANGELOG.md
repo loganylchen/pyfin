@@ -124,6 +124,11 @@ checked is under "Verification" below; what it does not cover is said there.
   metadata and silently dropped every read's signal.
 - Messages logged by the command itself (the resolved profile, the run
   summary) were not shown when PyFIN was started as `python -m fin.cli`.
+- **A gzip-compressed annotation is read** (`--gtf annotation.gtf.gz`, the
+  form GENCODE and Ensembl distribute). The input checks accepted it and the
+  run then stopped with a `UnicodeDecodeError`. Compression is recognised from
+  the file's content, so a compressed file without the `.gz` suffix is read
+  too. The result is the one the uncompressed file gives.
 
 ### Added
 

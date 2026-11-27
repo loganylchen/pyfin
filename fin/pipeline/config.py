@@ -161,8 +161,10 @@ def gtf_has_usable_guide(gtf_path: Optional[str], min_transcripts: int = 2) -> b
     path = Path(gtf_path)
     if not path.exists():
         return False
+    from fin.utils.textio import open_text
+
     found = 0
-    with path.open(errors="ignore") as handle:
+    with open_text(path, errors="ignore") as handle:
         for line in handle:
             if "\ttranscript\t" in line:
                 found += 1

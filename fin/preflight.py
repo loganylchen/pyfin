@@ -299,13 +299,12 @@ def check_annotation(gtf_path: Optional[str], bam_lengths: Dict[str, int], repor
     """
     if not gtf_path:
         return
-    import gzip
+    from fin.utils.textio import open_text
 
-    opener = gzip.open if gtf_path.endswith(".gz") else open
     seen: Dict[str, None] = {}
     features = set()
     matched = False
-    with opener(gtf_path, "rt") as fh:
+    with open_text(gtf_path) as fh:
         for line in fh:
             if line.startswith("#"):
                 continue

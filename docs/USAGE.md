@@ -28,7 +28,7 @@ first runs fail.
 | Alignments | `--bam` | coordinate-sorted, indexed, **spliced**; primary records must carry the read sequence |
 | Genome | `--genome` | FASTA, same build and contig names as the BAM |
 | Raw signal | `--signal` | SLOW5/BLOW5, the same reads again |
-| Annotation | `--gtf` | optional; same build and contig names again |
+| Annotation | `--gtf` | optional; same build and contig names again; plain or gzip-compressed (`.gtf.gz` as GENCODE ships it) |
 | Reads | `--fastq` | optional; the assembly takes read sequences from the BAM. Only `--fusion` reads it |
 
 ### 1.1 The BAM must be spliced, sorted and indexed
